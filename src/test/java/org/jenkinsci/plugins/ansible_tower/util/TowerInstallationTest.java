@@ -22,7 +22,7 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 @WithJenkins
 class TowerInstallationTest {
     @Test
-    void timeoutSurvivesSystemConfigurationRoundTripAndLegacyXml(JenkinsRule jenkins) throws Exception {
+    void legacyTimeoutRemainsLoadableWithoutAnEditableGlobalControl(JenkinsRule jenkins) throws Exception {
         TowerInstallation installation = new TowerInstallation("tower", "https://tower.example.com", "", false, false);
         assertThat(installation.getTowerReadTimeoutSeconds(), is(30));
         String legacyXml = Jenkins.XSTREAM2.toXML(installation);
@@ -31,7 +31,10 @@ class TowerInstallationTest {
 
         installation.setTowerReadTimeoutSeconds(120);
         AnsibleTowerGlobalConfig.get().setTowerInstallation(List.of(installation));
-        jenkins.configRoundtrip();
+        AnsibleTowerGlobalConfig.get().save();
+        AnsibleTowerGlobalConfig.get().load();
+        var form = jenkins.createWebClient().goTo("configure").getFormByName("config");
+        org.junit.jupiter.api.Assertions.assertTrue(form.getInputsByName("_.towerReadTimeoutSeconds").isEmpty());
         TowerInstallation restored = AnsibleTowerGlobalConfig.get().getTowerInstallationByName("tower");
         assertThat(restored.getTowerReadTimeoutSeconds(), is(120));
         AnsibleTowerGlobalConfig.get().load();

@@ -1,0 +1,11 @@
+<div>
+    HTTP timeouts for this build step, in seconds. The defaults are 10 seconds to
+    establish a connection, 10 seconds to acquire a connection, and 30 seconds to
+    wait for response data. Each value must be a whole number from 1 to 2147483;
+    zero (an unlimited timeout) is not supported.
+    These values apply to this operation's controller and authentication requests,
+    including the initial ping. They are retained by asynchronous job handles.
+    Read timeout measures a period without incoming data; it does not limit the
+    total request duration or playbook execution time. Launch POSTs with an
+    unknown outcome are not automatically retried.
+</div>

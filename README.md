@@ -53,15 +53,9 @@ Each configured installation has the following fields:
 | URL | Controller or AAP gateway base URL, without an API path; for example `https://aap.example.com`. |
 | API Base Path | Use `/api/v2` for Tower/AWX or `/api/controller/v2` for AAP 2.5+ controller APIs. |
 | Credentials | Default Jenkins credential for this installation. Pipeline and Freestyle steps can override it. |
-| HTTP Read Timeout (seconds) | Socket read timeout for all requests, including authentication and Test Connection. Defaults to 30 seconds; accepts whole numbers from 1 to 2147483. Connect and connection-pool acquisition timeouts remain 10 seconds. |
 | Enable Debugging | Allows detailed `FINE` diagnostics. A Jenkins Log Recorder must also enable `FINE` or `ALL`. |
 
 Use **Test Connection** to verify the URL, API path, TLS certificate, and credential.
-
-For AAP requests delayed by controller queueing, administrators can temporarily increase
-**HTTP Read Timeout (seconds)** to, for example, `120` while tuning controller capacity.
-Existing installations retain the 30-second default. A launch with an unknown outcome
-still fails with diagnostics and is never automatically retried.
 
 ### AAP 2.5+
 
@@ -251,6 +245,47 @@ The controller template must permit prompting for any launch-time overrides you 
 | `vars` | Process exported variables without printing controller output. |
 
 The legacy Boolean `importTowerLogs` option remains supported for compatibility, but new Pipeline code should use `towerLogLevel`.
+
+### HTTP timeouts per operation
+
+Configure timeouts on the Pipeline step or the individual Freestyle build step.
+The same options are supported by `ansibleTower`, `ansibleTowerProjectSync`, and
+`ansibleTowerProjectRevision`, including Job DSL-generated Freestyle steps.
+
+```groovy
+ansibleTower(
+    towerServer: 'tower',
+    towerCredentialsId: '${AWX_CREDENTIAL_SELECTED}',
+    jobTemplate: 'deploy',
+    jobType: 'run',
+    connectTimeoutSeconds: 10,
+    connectionPoolTimeoutSeconds: 10,
+    readTimeoutSeconds: 120
+)
+```
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `connectTimeoutSeconds` | 10 | Wait to establish an HTTP connection. |
+| `connectionPoolTimeoutSeconds` | 10 | Wait to acquire a connection. |
+| `readTimeoutSeconds` | 30 | Wait for incoming response data. |
+
+All three options accept whole seconds from 1 to 2147483. Omitted or null values
+use the defaults. Zero (an unlimited timeout) is rejected. These values apply
+before the first ping and to controller and authentication requests for that
+operation. Async handles retain their operation's timeouts. A read timeout limits
+a period without incoming data, not total request duration or playbook runtime.
+Retries can make an operation take longer than one read-timeout interval.
+
+Freestyle configuration exposes the options under **Advanced** in each build step.
+Global **Test Connection** uses the built-in 10/10/30-second defaults because it has
+no build-step context. The former installation-level read-timeout control is
+removed; Pipeline and Freestyle execution use the per-step options and defaults.
+Legacy installation accessors remain available for older XML and Java callers.
+
+For a controller that queues launch requests, a step can temporarily increase
+`readTimeoutSeconds` while controller capacity is tuned. Launch POSTs with an
+unknown outcome are never automatically retried.
 
 ## Project operations
 
@@ -506,8 +541,9 @@ the status path fails. Event failures use an independent 10, 20, then 30-second
 backoff and never delay status polling. After completion, event import is attempted
 immediately and, for transient failures, again after two and five seconds.
 
-All controller HTTP clients use a 10-second connect timeout, a 10-second connection
-pool timeout, and a 30-second read timeout. Transport timeouts, refused/reset
+Controller HTTP clients use the current operation's timeout settings, defaulting
+to a 10-second connect timeout, a 10-second connection pool timeout, and a
+30-second read timeout. Transport timeouts, refused/reset
 connections, and empty HTTP responses are treated as transient; TLS, URL, and
 configuration errors are not.
 

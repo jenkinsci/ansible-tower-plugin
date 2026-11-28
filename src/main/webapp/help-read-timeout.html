@@ -1,8 +1,5 @@
 <div>
-    HTTP socket read timeout in seconds for this installation. The default is 30 seconds.
-    Applies to all controller and authentication requests, including Test Connection.
-    Enter a whole number from 1 to 2147483; zero (an unlimited timeout) is not allowed.
-    Connection and connection-pool acquisition timeouts remain 10 seconds.
-    Increasing this value can allow more time for a queued AAP response, but does not
-    replace controller capacity tuning. An uncertain launch outcome is never retried automatically.
+    Configure readTimeoutSeconds on the individual Pipeline or Freestyle build step.
+    Its default is 30 seconds. Connect and connection-pool timeouts are also
+    configurable per step. Global Test Connection uses the built-in defaults.
 </div>

@@ -25,8 +25,13 @@ import org.kohsuke.stapler.verb.POST;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Properties;
+import org.jenkinsci.plugins.ansible_tower.util.TowerHttpTimeouts;
 
 public class AnsibleTowerStep extends AbstractStepImpl {
+    private Integer connectTimeoutSeconds;
+    private Integer connectionPoolTimeoutSeconds;
+    private Integer readTimeoutSeconds;
+
     private String towerServer              = "";
     private String towerCredentialsId       = "";
     private String jobTemplate              = "";
@@ -48,6 +53,26 @@ public class AnsibleTowerStep extends AbstractStepImpl {
     private Boolean importWorkflowChildLogs = false;
     private Boolean throwExceptionWhenFail  = true;
     private Boolean async                   = false;
+
+    public Integer getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectTimeoutSeconds(Integer value) {
+        this.connectTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectTimeoutSeconds", value);
+    }
+    public Integer getConnectionPoolTimeoutSeconds() { return connectionPoolTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectionPoolTimeoutSeconds(Integer value) {
+        this.connectionPoolTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectionPoolTimeoutSeconds", value);
+    }
+    public Integer getReadTimeoutSeconds() { return readTimeoutSeconds; }
+    @DataBoundSetter
+    public void setReadTimeoutSeconds(Integer value) {
+        this.readTimeoutSeconds = TowerHttpTimeouts.validateSeconds("readTimeoutSeconds", value);
+    }
+
+    public TowerHttpTimeouts getHttpTimeouts() {
+        return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds, readTimeoutSeconds);
+    }
 
     /* This dericated function will remain here in order for any thing calling our plugin to remain functional */
     @Deprecated
@@ -314,7 +339,7 @@ public class AnsibleTowerStep extends AbstractStepImpl {
                 runResult = runner.runJobTemplate(
                         listener.getLogger(), step.getTowerServer(), towerCredentialsId, step.getJobTemplate(), jobType, extraVars,
                         limit, tags, skipTags, inventory, credential, scmBranch, verbose, towerLogLevel, removeColor, envVars,
-                        templateType, importWorkflowChildLogs, ws, run, map, async
+                        templateType, importWorkflowChildLogs, ws, run, map, async, step.getHttpTimeouts()
                 );
             } catch(RuntimeException failure) {
                 throw new AbortException(TowerLogger.reportUnexpected(
