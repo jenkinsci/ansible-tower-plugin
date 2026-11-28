@@ -37,6 +37,88 @@ class TowerConnectorTest {
     }
 
     @Test
+    void configuredReadTimeoutPreservesConnectLimitsAndRejectsUnboundedValues() {
+        BasicHttpParams params = new BasicHttpParams();
+        TowerConnector.configureHttpTimeouts(params, 120);
+        MatcherAssert.assertThat(HttpConnectionParams.getSoTimeout(params), CoreMatchers.is(120000));
+        MatcherAssert.assertThat(HttpConnectionParams.getConnectionTimeout(params), CoreMatchers.is(10000));
+        MatcherAssert.assertThat(ConnManagerParams.getTimeout(params), CoreMatchers.is(10000L));
+        TowerConnector.configureHttpTimeouts(params, TowerConnector.MAX_READ_TIMEOUT_SECONDS);
+        MatcherAssert.assertThat(HttpConnectionParams.getSoTimeout(params), CoreMatchers.is(2147483000));
+        for(int invalid : new int[] {-1, 0, TowerConnector.MAX_READ_TIMEOUT_SECONDS + 1}) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> TowerConnector.configureHttpTimeouts(params, invalid));
+        }
+    }
+
+    @Test
+    void configuredReadTimeoutAppliesToInitialPingAndGatewayAuthentication() throws Exception {
+        AtomicInteger pingCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(executor);
+        server.createContext("/api/controller/v2/ping/", exchange -> {
+            pingCalls.incrementAndGet();
+            delayedRespond(exchange, "{\"version\":\"4.6.0\"}");
+        });
+        server.createContext("/api/gateway/v1/tokens/", exchange -> delayedRespond(exchange, "{\"token\":\"token\"}"));
+        server.start();
+        try {
+            TowerConnector connector = new TowerConnector(
+                "http://127.0.0.1:" + server.getAddress().getPort(), "user", "password",
+                null, false, false, TowerConnector.API_BASE_PATH_AAP_CONTROLLER, 1);
+            MatcherAssert.assertThat(pingCalls.get(), CoreMatchers.is(1));
+            // Constructor ping failures are intentionally tolerated. No version means the first ping timed out.
+            java.lang.reflect.Field version = TowerConnector.class.getDeclaredField("towerVersion");
+            version.setAccessible(true);
+            MatcherAssert.assertThat(version.get(connector), CoreMatchers.nullValue());
+            AnsibleTowerException failure = org.junit.jupiter.api.Assertions.assertThrows(
+                AnsibleTowerException.class, connector::testConnection);
+            MatcherAssert.assertThat(failure.getMessage(), CoreMatchers.containsString("AAP platform gateway"));
+            MatcherAssert.assertThat(failure.getMessage(), CoreMatchers.containsString("timed out"));
+        } finally {
+            server.stop(0);
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void timedOutLaunchIsSentOnceAndRetainsUnknownOutcomeDiagnostic() throws Exception {
+        AtomicInteger launches = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/ping/", exchange -> respond(exchange, "{\"version\":\"3.8.0\"}"));
+        server.createContext("/api/v2/job_templates/12/launch/", exchange -> {
+            launches.incrementAndGet();
+            delayedRespond(exchange, "{\"id\":99}");
+        });
+        server.start();
+        try {
+            TowerConnector connector = new TowerConnector(
+                "http://127.0.0.1:" + server.getAddress().getPort(), null, null,
+                "test-token", false, false, TowerConnector.API_BASE_PATH_LEGACY, 1);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            connector.setConsole(new PrintStream(output, true, StandardCharsets.UTF_8));
+            org.junit.jupiter.api.Assertions.assertThrows(AnsibleTowerException.class,
+                () -> connector.submitTemplate(12L, null, null, null, null, null,
+                    null, null, null, TowerConnector.JOB_TEMPLATE_TYPE));
+            MatcherAssert.assertThat(launches.get(), CoreMatchers.is(1));
+            MatcherAssert.assertThat(output.toString(StandardCharsets.UTF_8),
+                CoreMatchers.containsString("outcome is unknown"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void delayedRespond(HttpExchange exchange, String body) throws IOException {
+        try {
+            Thread.sleep(1500);
+            respond(exchange, body);
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Test
     public void transientTransportClassification_excludesTlsConfigurationFailures() {
         MatcherAssert.assertThat(
             TowerConnector.isTransientTransportFailure(new SocketTimeoutException("timed out")),

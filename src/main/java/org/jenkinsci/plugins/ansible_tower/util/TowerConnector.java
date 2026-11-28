@@ -51,6 +51,8 @@ public class TowerConnector implements Serializable {
     public static final String API_BASE_PATH_LEGACY = "/api/v2";
     public static final String API_BASE_PATH_AAP_CONTROLLER = "/api/controller/v2";
     public static final String API_GATEWAY_TOKEN_ENDPOINT = "/api/gateway/v1/tokens/";
+    public static final int DEFAULT_READ_TIMEOUT_SECONDS = 30;
+    public static final int MAX_READ_TIMEOUT_SECONDS = Integer.MAX_VALUE / 1000;
     private static final String ARTIFACTS = "artifacts";
     private static final int MAX_TRANSIENT_GATEWAY_RETRIES = 5;
     private static final long TRANSIENT_GATEWAY_RETRY_DELAY_MS = 10000L;
@@ -61,6 +63,7 @@ public class TowerConnector implements Serializable {
     private transient String oAuthTokenBaseEndpoint = null;
     private String url = null;
     private String apiBasePath = API_BASE_PATH_LEGACY;
+    private int readTimeoutSeconds;
     private transient String username = null;
     private transient String password = null;
     private TowerVersion towerVersion = null;
@@ -82,6 +85,11 @@ public class TowerConnector implements Serializable {
     }
 
     public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts, Boolean debug, String apiBasePath) {
+        this(url, username, password, oauthToken, trustAllCerts, debug, apiBasePath, DEFAULT_READ_TIMEOUT_SECONDS);
+    }
+
+    public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts, Boolean debug, String apiBasePath, int readTimeoutSeconds) {
+        this.readTimeoutSeconds = validateReadTimeoutSeconds(readTimeoutSeconds);
         this.url = normalizeBaseURL(url);
         this.apiBasePath = normalizeApiBasePath(apiBasePath);
         this.username = username;
@@ -139,14 +147,27 @@ public class TowerConnector implements Serializable {
 
     private DefaultHttpClient getHttpClient() throws AnsibleTowerException {
         HttpParams params = new BasicHttpParams();
-        configureHttpTimeouts(params);
+        // A connector serialized before this setting existed has a zero field value.
+        configureHttpTimeouts(params, readTimeoutSeconds == 0 ? DEFAULT_READ_TIMEOUT_SECONDS : readTimeoutSeconds);
         return new DefaultHttpClient(params);
     }
 
     static void configureHttpTimeouts(HttpParams params) {
+        configureHttpTimeouts(params, DEFAULT_READ_TIMEOUT_SECONDS);
+    }
+
+    static void configureHttpTimeouts(HttpParams params, int readTimeoutSeconds) {
         HttpConnectionParams.setConnectionTimeout(params, 10000);
         ConnManagerParams.setTimeout(params, 10000L);
-        HttpConnectionParams.setSoTimeout(params, 30000);
+        HttpConnectionParams.setSoTimeout(params, validateReadTimeoutSeconds(readTimeoutSeconds) * 1000);
+    }
+
+    static int validateReadTimeoutSeconds(int readTimeoutSeconds) {
+        if(readTimeoutSeconds < 1 || readTimeoutSeconds > MAX_READ_TIMEOUT_SECONDS) {
+            throw new IllegalArgumentException("HTTP read timeout must be between 1 and "
+                + MAX_READ_TIMEOUT_SECONDS + " seconds");
+        }
+        return readTimeoutSeconds;
     }
 
     private String buildEndpoint(String endpoint) {

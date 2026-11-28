@@ -53,9 +53,15 @@ Each configured installation has the following fields:
 | URL | Controller or AAP gateway base URL, without an API path; for example `https://aap.example.com`. |
 | API Base Path | Use `/api/v2` for Tower/AWX or `/api/controller/v2` for AAP 2.5+ controller APIs. |
 | Credentials | Default Jenkins credential for this installation. Pipeline and Freestyle steps can override it. |
+| HTTP Read Timeout (seconds) | Socket read timeout for all requests, including authentication and Test Connection. Defaults to 30 seconds; accepts whole numbers from 1 to 2147483. Connect and connection-pool acquisition timeouts remain 10 seconds. |
 | Enable Debugging | Allows detailed `FINE` diagnostics. A Jenkins Log Recorder must also enable `FINE` or `ALL`. |
 
 Use **Test Connection** to verify the URL, API path, TLS certificate, and credential.
+
+For AAP requests delayed by controller queueing, administrators can temporarily increase
+**HTTP Read Timeout (seconds)** to, for example, `120` while tuning controller capacity.
+Existing installations retain the 30-second default. A launch with an unknown outcome
+still fails with diagnostics and is never automatically retried.
 
 ### AAP 2.5+
 

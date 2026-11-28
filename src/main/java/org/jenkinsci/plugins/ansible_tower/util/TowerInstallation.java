@@ -14,6 +14,7 @@ import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 
 import hudson.model.Run;
 import jenkins.model.Jenkins;
+import jenkins.security.stapler.StaplerNotDispatchable;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 import hudson.Extension;
 import hudson.model.AbstractDescribableImpl;
@@ -23,6 +24,7 @@ import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
+import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.QueryParameter;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
 import com.cloudbees.plugins.credentials.common.StandardUsernameCredentials;
@@ -37,6 +39,7 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
     private final String towerURL;
     private String towerApiBasePath;
     private String towerCredentialsId;
+    private Integer towerReadTimeoutSeconds;
     /**
      * Retained only so Jenkins can load configuration written by older plugin versions.
      * Certificate validation is always enforced.
@@ -76,6 +79,15 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
         return this.towerCredentialsId;
     }
 
+    public int getTowerReadTimeoutSeconds() {
+        return towerReadTimeoutSeconds == null ? TowerConnector.DEFAULT_READ_TIMEOUT_SECONDS : towerReadTimeoutSeconds;
+    }
+
+    @DataBoundSetter
+    public void setTowerReadTimeoutSeconds(int towerReadTimeoutSeconds) {
+        this.towerReadTimeoutSeconds = TowerConnector.validateReadTimeoutSeconds(towerReadTimeoutSeconds);
+    }
+
     @Deprecated
     public boolean getTowerTrustCert() {
         return this.towerTrustCert;
@@ -95,7 +107,7 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
 
     public TowerConnector getTowerConnector() {
         return TowerInstallation.getTowerConnectorStatic(this.towerURL, this.towerCredentialsId, this.towerTrustCert,
-                this.enableDebugging, this.run, this.getTowerApiBasePath());
+                this.enableDebugging, this.run, this.getTowerApiBasePath(), this.getTowerReadTimeoutSeconds());
     }
 
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
@@ -105,6 +117,14 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
 
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
                                                          boolean enableDebugging, Run run, String towerApiBasePath) {
+        return getTowerConnectorStatic(towerURL, towerCredentialsId, trustCert, enableDebugging, run,
+            towerApiBasePath, TowerConnector.DEFAULT_READ_TIMEOUT_SECONDS);
+    }
+
+    public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
+                                                         boolean enableDebugging, Run run, String towerApiBasePath,
+                                                         int towerReadTimeoutSeconds) {
+        TowerConnector.validateReadTimeoutSeconds(towerReadTimeoutSeconds);
         String username = null;
         String password = null;
         String oauth_token = null;
@@ -123,7 +143,7 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 }
             }
         }
-        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath);
+        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, towerReadTimeoutSeconds);
         return testConnector;
     }
     
@@ -143,24 +163,56 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
     @Extension
     public static class TowerInstallationDescriptor extends Descriptor<TowerInstallation> {
 
+        /** Retained for callers compiled before configurable read timeouts were added. */
+        @Deprecated
+        @StaplerNotDispatchable
+        public FormValidation doTestTowerConnection(String towerURL, String towerApiBasePath,
+                String towerCredentialsId, boolean enableDebugging) {
+            return doTestTowerConnection(towerURL, towerApiBasePath, towerCredentialsId, null, enableDebugging);
+        }
+
         // This requires a POST method to protect from CSFR
         @POST
         public FormValidation doTestTowerConnection(
                 @QueryParameter("towerURL") final String towerURL,
                 @QueryParameter("towerApiBasePath") final String towerApiBasePath,
                 @QueryParameter("towerCredentialsId") final String towerCredentialsId,
+                @QueryParameter("towerReadTimeoutSeconds") final String towerReadTimeoutSeconds,
                 @QueryParameter("enableDebugging") final boolean enableDebugging
         ) {
             // Also, validate that we are an Administrator
             Jenkins.getInstance().checkPermission(Jenkins.ADMINISTER);
             TowerLogger.writeMessage("Testing Tower connection: url=" + towerURL
                 + ", debugging=" + enableDebugging);
-            TowerConnector testConnector = TowerInstallation.getTowerConnectorStatic(towerURL, towerCredentialsId, false, enableDebugging, null, towerApiBasePath);
             try {
+                int readTimeout = parseReadTimeoutSeconds(towerReadTimeoutSeconds);
+                TowerConnector testConnector = TowerInstallation.getTowerConnectorStatic(towerURL, towerCredentialsId,
+                    false, enableDebugging, null, towerApiBasePath, readTimeout);
                 testConnector.testConnection();
                 return FormValidation.ok("Success");
             } catch (Exception e) {
                 return FormValidation.error(e.getMessage());
+            }
+        }
+
+        public FormValidation doCheckTowerReadTimeoutSeconds(@QueryParameter String value) {
+            try {
+                parseReadTimeoutSeconds(value);
+                return FormValidation.ok();
+            } catch(IllegalArgumentException invalidTimeout) {
+                return FormValidation.error(invalidTimeout.getMessage());
+            }
+        }
+
+        private static int parseReadTimeoutSeconds(String value) {
+            if(value == null || value.trim().isEmpty()) {
+                return TowerConnector.DEFAULT_READ_TIMEOUT_SECONDS;
+            }
+            try {
+                return TowerConnector.validateReadTimeoutSeconds(Integer.parseInt(value.trim()));
+            } catch(NumberFormatException invalidNumber) {
+                throw new IllegalArgumentException("HTTP read timeout must be a whole number between 1 and "
+                    + TowerConnector.MAX_READ_TIMEOUT_SECONDS + " seconds", invalidNumber);
             }
         }
 
