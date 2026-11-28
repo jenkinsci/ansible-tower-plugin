@@ -69,13 +69,12 @@ public class AnsibleTower extends Builder {
 		this.credential = credential;
 		this.scmBranch = scmBranch;
 		this.verbose = verbose;
-		this.importTowerLogs = importTowerLogs.toString();
+		this.importTowerLogs = normalizeLogMode(importTowerLogs);
 		this.removeColor = removeColor;
 		this.templateType = templateType;
 		this.importWorkflowChildLogs = importWorkflowChildLogs;
 	}
 
-	@DataBoundConstructor
 	public AnsibleTower(
 			@NonNull String towerServer, @NonNull String jobTemplate, String towerCredentialsId, String jobType,
 			String extraVars, String jobTags, String skipJobTags, String limit, String inventory, String credential, String scmBranch,
@@ -94,11 +93,31 @@ public class AnsibleTower extends Builder {
 		this.credential = credential;
 		this.scmBranch = scmBranch;
 		this.verbose = verbose;
-		this.importTowerLogs = importTowerLogs;
+		this.importTowerLogs = normalizeLogMode(importTowerLogs);
 		this.removeColor = removeColor;
 		this.templateType = templateType;
 		this.importWorkflowChildLogs = importWorkflowChildLogs;
 	}
+
+
+    @DataBoundConstructor
+    public AnsibleTower(
+            @NonNull String towerServer, @NonNull String jobTemplate, String towerCredentialsId, String jobType,
+            String extraVars, String jobTags, String skipJobTags, String limit, String inventory, String credential, String scmBranch,
+            Boolean verbose, Object importTowerLogs, Boolean removeColor, String templateType,
+            Boolean importWorkflowChildLogs
+    ) {
+        this(towerServer, jobTemplate, towerCredentialsId, jobType, extraVars, jobTags, skipJobTags,
+            limit, inventory, credential, scmBranch, verbose, normalizeLogMode(importTowerLogs),
+            removeColor, templateType, importWorkflowChildLogs);
+    }
+
+    private static String normalizeLogMode(Object value) {
+        if(value == null) { return "false"; }
+        if(value instanceof Boolean) { return value.toString(); }
+        if(value instanceof String && ((String) value).matches("false|true|vars|full")) { return (String) value; }
+        throw new IllegalArgumentException("importTowerLogs must be a Boolean or one of: false, true, vars, full");
+    }
 
 	@NonNull
 	public String getTowerServer() { return towerServer; }
@@ -114,7 +133,7 @@ public class AnsibleTower extends Builder {
 	public String getCredential() { return credential; }
 	public String getScmBranch() { return scmBranch; }
 	public Boolean getVerbose() { return verbose; }
-	public String getImportTowerLogs() { return importTowerLogs; }
+	public String getImportTowerLogs() { return importTowerLogs == null ? "false" : importTowerLogs; }
 	public Boolean getRemoveColor() { return removeColor; }
 	public String getTemplateType() { return templateType; }
 	public Boolean getImportWorkflowChildLogs() { return importWorkflowChildLogs; }
@@ -143,10 +162,11 @@ public class AnsibleTower extends Builder {
 	public void setScmBranch(String scmBranch) { this.scmBranch = scmBranch; }
 	@DataBoundSetter
 	public void setVerbose(Boolean verbose) { this.verbose = verbose; }
-	@DataBoundSetter
-	public void setImportTowerLogs(Boolean importTowerLogs) { this.importTowerLogs = importTowerLogs.toString(); }
-	@DataBoundSetter
-	public void setImportTowerLogs(String importTowerLogs) { this.importTowerLogs = importTowerLogs; }
+    @DataBoundSetter
+    public void setImportTowerLogs(Object importTowerLogs) { this.importTowerLogs = normalizeLogMode(importTowerLogs); }
+
+	public void setImportTowerLogs(Boolean importTowerLogs) { this.importTowerLogs = normalizeLogMode(importTowerLogs); }
+	public void setImportTowerLogs(String importTowerLogs) { this.importTowerLogs = normalizeLogMode(importTowerLogs); }
 	@DataBoundSetter
 	public void setRemoveColor(Boolean removeColor) { this.removeColor = removeColor; }
 	@DataBoundSetter
@@ -174,7 +194,7 @@ public class AnsibleTower extends Builder {
 		boolean runResult = runner.runJobTemplate(
 				listener.getLogger(), this.getTowerServer(), this.towerCredentialsId, this.getJobTemplate(),
 				this.getJobType(),this.getExtraVars(), this.getLimit(), this.getJobTags(), this.getSkipJobTags(),
-				this.getInventory(), this.getCredential(), this.getScmBranch(), this.verbose, this.importTowerLogs, this.getRemoveColor(),
+				this.getInventory(), this.getCredential(), this.getScmBranch(), Boolean.TRUE.equals(this.verbose), this.getImportTowerLogs(), Boolean.TRUE.equals(this.getRemoveColor()),
 				envVars, templateType, importWorkflowChildLogs, build.getWorkspace(), build, new Properties()
 		);
 		if(runResult) {

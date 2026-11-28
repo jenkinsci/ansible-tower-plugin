@@ -497,3 +497,23 @@ The HPI is generated at `target/ansible-tower.hpi`.
 - Contributions should include tests for behavior changes and pass `mvn verify`.
 
 This project is licensed under the MIT License.
+
+### Job DSL output mode
+
+The Freestyle `ansibleTower` Job DSL step accepts either a Boolean or one of
+`'false'`, `'true'`, `'vars'`, and `'full'` for `importTowerLogs`. Omitting it defaults
+to `'false'`. For example:
+
+```groovy
+job('deploy') {
+    steps {
+        ansibleTower {
+            towerServer('tower')
+            jobTemplate('deploy')
+            importTowerLogs('full')
+        }
+    }
+}
+```
+
+Pipeline steps continue to use `towerLogLevel` for string output modes.
