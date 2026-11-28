@@ -113,6 +113,63 @@ class JobPollingCoordinatorTest {
         assertThat(operations.logCalls, is(8));
     }
 
+    @Test
+    void statusBackoffStartsAfterEachSlowFailureAndResetsAfterRecovery() throws Exception {
+        FakeClock clock = new FakeClock();
+        List<Long> requests = new ArrayList<>();
+        JobPollingCoordinator.JobOperations operations = new JobPollingCoordinator.JobOperations() {
+            @Override
+            public TowerJobStatus pollStatus() throws AnsibleTowerException {
+                requests.add(clock.currentTimeMillis());
+                int call = requests.size();
+                if(call == 1 || call == 2 || call == 4) {
+                    clock.sleep(30000L);
+                    throw new AnsibleTowerTransientException("read timed out", new java.net.SocketTimeoutException());
+                }
+                return call == 5 ? completed(false) : running();
+            }
+
+            @Override
+            public Vector<String> pollLogs() {
+                throw new AssertionError("Logs disabled");
+            }
+        };
+        JobPollingCoordinator.Result result = new JobPollingCoordinator(operations,
+            new PrintStream(new ByteArrayOutputStream()), "false", clock, new TowerLogger()).waitForCompletion();
+
+        assertThat(result.isSuccessful(), is(true));
+        assertThat(requests, is(Arrays.asList(0L, 35000L, 75000L, 80000L, 115000L)));
+    }
+
+    @Test
+    void logBackoffStartsAfterSlowFailuresWhileStatusPollingContinues() throws Exception {
+        FakeClock clock = new FakeClock();
+        List<Long> logRequests = new ArrayList<>();
+        JobPollingCoordinator.JobOperations operations = new JobPollingCoordinator.JobOperations() {
+            @Override
+            public TowerJobStatus pollStatus() {
+                return clock.currentTimeMillis() >= 150000L ? completed(false) : running();
+            }
+
+            @Override
+            public Vector<String> pollLogs() throws AnsibleTowerException {
+                logRequests.add(clock.currentTimeMillis());
+                if(logRequests.size() <= 3) {
+                    clock.sleep(30000L);
+                    throw new AnsibleTowerTransientException("read timed out", new java.net.SocketTimeoutException());
+                }
+                return new Vector<>();
+            }
+        };
+        JobPollingCoordinator.Result result = new JobPollingCoordinator(operations,
+            new PrintStream(new ByteArrayOutputStream()), "full", clock, new TowerLogger()).waitForCompletion();
+
+        assertThat(result.isSuccessful(), is(true));
+        assertThat(result.getLogImportResult(), is(JobPollingCoordinator.LOG_IMPORT_SUCCESS));
+        assertThat(logRequests.subList(0, 3), is(Arrays.asList(0L, 40000L, 90000L)));
+        assertThat(logRequests.get(3), is(150000L));
+    }
+
     private static JobPollingCoordinator coordinator(FakeOperations operations, String mode) {
         return coordinator(operations, mode, new ByteArrayOutputStream());
     }

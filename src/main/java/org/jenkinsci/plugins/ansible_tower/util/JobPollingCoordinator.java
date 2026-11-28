@@ -123,7 +123,7 @@ public final class JobPollingCoordinator {
                     long delay = STATUS_RETRY_DELAYS_MS[statusFailures - 1];
                     retry("job status", transientFailure, statusFailures,
                         STATUS_RETRY_DELAYS_MS.length, delay);
-                    nextStatusPoll = now + delay;
+                    nextStatusPoll = clock.currentTimeMillis() + delay;
                 }
             }
 
@@ -141,7 +141,7 @@ public final class JobPollingCoordinator {
                     int delayIndex = Math.min(logFailures - 1, LOG_RETRY_DELAYS_MS.length - 1);
                     long delay = LOG_RETRY_DELAYS_MS[delayIndex];
                     retry("job events", transientFailure, logFailures, -1, delay);
-                    nextLogPoll = now + delay;
+                    nextLogPoll = clock.currentTimeMillis() + delay;
                 } catch(AnsibleTowerException permanentLogFailure) {
                     warn("Job event import failed and will be retried after completion: "
                         + permanentLogFailure.getMessage());
