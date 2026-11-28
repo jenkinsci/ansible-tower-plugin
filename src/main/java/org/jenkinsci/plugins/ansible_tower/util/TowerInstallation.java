@@ -6,11 +6,10 @@ package org.jenkinsci.plugins.ansible_tower.util;
 
 import static com.cloudbees.plugins.credentials.CredentialsMatchers.instanceOf;
 
-import com.cloudbees.plugins.credentials.Credentials;
+import com.cloudbees.plugins.credentials.common.IdCredentials;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import com.cloudbees.plugins.credentials.common.UsernamePasswordCredentials;
 import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
-import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 
 import hudson.model.Run;
 import jenkins.model.Jenkins;
@@ -31,6 +30,7 @@ import com.cloudbees.plugins.credentials.common.StandardUsernameCredentials;
 import org.kohsuke.stapler.verb.POST;
 
 import java.util.List;
+import java.util.Collections;
 
 public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation> {
     private static final long getSerialVersionUID = 1L;
@@ -129,35 +129,33 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
         String password = null;
         String oauth_token = null;
         if (towerCredentialsId != null && !towerCredentialsId.trim().isEmpty()) {
-            List<StandardUsernamePasswordCredentials> credsList = getCredsList(StandardUsernamePasswordCredentials.class, run);
-            for (StandardUsernamePasswordCredentials creds : credsList) {
-                if (creds.getId().equals(towerCredentialsId)) {
-                    username = creds.getUsername();
-                    password = creds.getPassword().getPlainText();
-                }
+            StandardUsernamePasswordCredentials credentials = findCredential(
+                towerCredentialsId, StandardUsernamePasswordCredentials.class, run);
+            if(credentials != null) {
+                username = credentials.getUsername();
+                password = credentials.getPassword().getPlainText();
             }
-            List<StringCredentials> secretList = getCredsList(StringCredentials.class, run);
-            for (StringCredentials secret : secretList) {
-                if (secret.getId().equals(towerCredentialsId)) {
-                    oauth_token = secret.getSecret().getPlainText();
-                }
+            StringCredentials secret = findCredential(towerCredentialsId, StringCredentials.class, run);
+            if(secret != null) {
+                oauth_token = secret.getSecret().getPlainText();
             }
         }
         TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, towerReadTimeoutSeconds);
         return testConnector;
     }
     
-    private static <C extends Credentials> List<C> getCredsList(Class<C> type, Run run) {
-        List<C> credsList;
-
-        if (run != null && run.getParent() != null) {
-            credsList = CredentialsProvider.lookupCredentials(type,
-                    run.getParent(), null, new DomainRequirement());
-        } else {
-            credsList = CredentialsProvider.lookupCredentials(type);
+    private static <C extends IdCredentials> C findCredential(String id, Class<C> type, Run run) {
+        if(run != null) {
+            // The credentials plugin resolves credential parameters and enforces USE_OWN/USE_ITEM.
+            return CredentialsProvider.findCredentialById(id, type, run, Collections.emptyList());
         }
-
-        return credsList;
+        // Global configuration and Test Connection have no build parameter context.
+        for(C credential : CredentialsProvider.lookupCredentials(type)) {
+            if(credential.getId().equals(id)) {
+                return credential;
+            }
+        }
+        return null;
     }
 
     @Extension

@@ -93,10 +93,7 @@ public class AnsibleTowerRunner {
             towerConfigToRunOn.setTowerCredentialsId(towerCredentialsId);
         }
 
-        if (run != null) {
-            towerConfigToRunOn.setRun(run);
-        }
-
+        towerConfigToRunOn.setRun(run);
         TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
         myTowerConnection.setConsole(logger);
         this.myJob = new TowerJob(myTowerConnection);
@@ -386,6 +383,7 @@ public class AnsibleTowerRunner {
             towerConfigToRunOn.setTowerCredentialsId(towerCredentialsId);
         }
 
+        towerConfigToRunOn.setRun(run);
         TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
         myTowerConnection.setConsole(logger);
 
@@ -542,6 +540,7 @@ public class AnsibleTowerRunner {
             towerConfigToRunOn.setTowerCredentialsId(towerCredentialsId);
         }
 
+        towerConfigToRunOn.setRun(run);
         TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
         myTowerConnection.setConsole(logger);
 
