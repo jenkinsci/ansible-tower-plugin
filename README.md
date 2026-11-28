@@ -347,6 +347,33 @@ rejected by Jenkins Pipeline Sandbox. Print the complete result, or have an
 administrator review and approve that signature under **Manage Jenkins →
 In-process Script Approval**.
 
+### Accessing a failed task's message
+
+With event import enabled (`towerLogLevel: 'true'`, `'full'`, or `'vars'`),
+`ansibleTower` returns `JOB_FAILURE_MESSAGE`: task/host context and stderr, or the
+failure message when stderr is unavailable. Use `'vars'` to collect events without
+printing them. For a failed Pipeline job, set `throwExceptionWhenFail: false` to
+receive the result map:
+
+```groovy
+def tower = ansibleTower(
+    towerServer: 'tower', towerCredentialsId: '', jobTemplate: 'deploy', jobType: 'run',
+    towerLogLevel: 'vars', throwExceptionWhenFail: false
+)
+if (tower.JOB_RESULT == 'FAILED') {
+    echo tower.JOB_FAILURE_MESSAGE
+}
+```
+
+Freestyle builds expose the same text as `TOWER_JOB_FAILURE_MESSAGE` to post-build
+steps through the existing optional EnvInject integration. Async callers can import
+events with `job.getLogs()` and then read `job.getFailureMessage()`.
+
+The message is limited to 16,384 characters and excludes ignored and `no_log`
+results. It is empty for successful jobs, disabled event import, or unavailable failure
+events. Partial event import can produce an incomplete message; check
+`LOG_IMPORT_RESULT`.
+
 ### Export data from Ansible
 
 The plugin recognizes a purpose-driven output line:
@@ -497,30 +524,3 @@ The HPI is generated at `target/ansible-tower.hpi`.
 - Contributions should include tests for behavior changes and pass `mvn verify`.
 
 This project is licensed under the MIT License.
-
-### Accessing a failed task's message
-
-With event import enabled (`towerLogLevel: 'true'`, `'full'`, or `'vars'`),
-`ansibleTower` returns `JOB_FAILURE_MESSAGE`: task/host context and stderr, or the
-failure message when stderr is unavailable. Use `'vars'` to collect events without
-printing them. For a failed Pipeline job, set `throwExceptionWhenFail: false` to
-receive the result map:
-
-```groovy
-def tower = ansibleTower(
-    towerServer: 'tower', towerCredentialsId: '', jobTemplate: 'deploy', jobType: 'run',
-    towerLogLevel: 'vars', throwExceptionWhenFail: false
-)
-if (tower.JOB_RESULT == 'FAILED') {
-    echo tower.JOB_FAILURE_MESSAGE
-}
-```
-
-Freestyle builds expose the same text as `TOWER_JOB_FAILURE_MESSAGE` to post-build
-steps through the existing optional EnvInject integration. Async callers can import
-events with `job.getLogs()` and then read `job.getFailureMessage()`.
-
-The message is limited to 16,384 characters and excludes ignored and `no_log`
-results. It is empty for successful jobs, disabled event import, or unavailable failure
-events. Partial event import can produce an incomplete message; check
-`LOG_IMPORT_RESULT`.
