@@ -627,7 +627,15 @@ public class TowerConnector implements Serializable {
         }
 
         try {
-            jobTemplate = convertPotentialStringToID(jobTemplate, apiEndPoint);
+            JSONObject foundTemplate = rawLookupByString(jobTemplate, apiEndPoint);
+            try {
+                Integer.parseInt(jobTemplate);
+                // Numeric lookup already fetched and validated the complete detail response.
+                return new ResolvedTemplate(foundTemplate, templateType);
+            } catch(NumberFormatException namedTemplate) {
+                // Name searches can return summaries; still fetch their complete details below.
+                jobTemplate = foundTemplate.getString("id");
+            }
         } catch(AnsibleTowerItemDoesNotExist atidne) {
             String ucTemplateType = templateType.replaceFirst(templateType.substring(0,1), templateType.substring(0,1).toUpperCase());
             throw new AnsibleTowerException(ucTemplateType +" template does not exist in tower");
