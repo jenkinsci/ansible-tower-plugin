@@ -128,6 +128,25 @@ Secret text credentials require the [Plain Credentials Plugin](https://plugins.j
 
 Do not enter a token database ID or token record ID; Jenkins needs the access token value.
 
+### User credentials selected by a build parameter
+
+To use a triggering user's private credential, define a Jenkins **Credentials Parameter**
+and pass its parameter name or literal parameter expression to `towerCredentialsId`:
+
+```groovy
+ansibleTower(
+    towerServer: 'tower',
+    towerCredentialsId: '${AWX_CREDENTIAL_SELECTED}',
+    jobTemplate: 'deploy',
+    jobType: 'run'
+)
+```
+
+Use a credential parameter, not an ordinary string parameter or an interpolated credential ID.
+The credentials plugin resolves it in the build context and checks the triggering user's
+permissions. Default parameter values and fixed IDs retain normal job credential scope.
+A user's private credentials are not available to global **Test Connection**.
+
 ## Run a job or workflow template
 
 Freestyle projects provide an **Ansible Tower** build step. Pipeline jobs use `ansibleTower`.
@@ -497,22 +516,3 @@ The HPI is generated at `target/ansible-tower.hpi`.
 - Contributions should include tests for behavior changes and pass `mvn verify`.
 
 This project is licensed under the MIT License.
-
-### User credentials selected by a build parameter
-
-To use a triggering user's private credential, define a Jenkins **Credentials Parameter**
-and pass its parameter name or literal parameter expression to `towerCredentialsId`:
-
-```groovy
-ansibleTower(
-    towerServer: 'tower',
-    towerCredentialsId: '${AWX_CREDENTIAL_SELECTED}',
-    jobTemplate: 'deploy',
-    jobType: 'run'
-)
-```
-
-Use a credential parameter, not an ordinary string parameter or an interpolated credential ID.
-The credentials plugin resolves it in the build context and checks the triggering user's
-permissions. Default parameter values and fixed IDs retain normal job credential scope.
-A user's private credentials are not available to global **Test Connection**.
