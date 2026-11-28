@@ -37,69 +37,6 @@ class TowerConnectorTest {
     }
 
     @Test
-    void numericTemplatesFetchDetailsOnlyOnceAndRetainPromptValidationFields() throws Exception {
-        AtomicInteger detailCalls = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v2/ping/", exchange -> respond(exchange, "{\"version\":\"3.8.0\"}"));
-        for(String endpoint : new String[] {"job_templates", "workflow_job_templates"}) {
-            server.createContext("/api/v2/" + endpoint + "/12/", exchange -> {
-                detailCalls.incrementAndGet();
-                respond(exchange, "{\"id\":12,\"ask_variables_on_launch\":true,\"ask_limit_on_launch\":false,\"extra_vars\":\"key: value\"}");
-            });
-        }
-        server.start();
-        try {
-            TowerConnector connector = new TowerConnector(
-                "http://127.0.0.1:" + server.getAddress().getPort(), null, null, "test-token", false, false);
-            for(String type : new String[] {"job", "workflow"}) {
-                detailCalls.set(0);
-                TowerConnector.ResolvedTemplate result = connector.resolveJobTemplate("12", type);
-                MatcherAssert.assertThat(detailCalls.get(), CoreMatchers.is(1));
-                MatcherAssert.assertThat(result.getTemplateType(), CoreMatchers.is(type));
-                MatcherAssert.assertThat(result.getTemplate().getLong("id"), CoreMatchers.is(12L));
-                MatcherAssert.assertThat(result.getTemplate().getBoolean("ask_variables_on_launch"), CoreMatchers.is(true));
-                MatcherAssert.assertThat(result.getTemplate().getBoolean("ask_limit_on_launch"), CoreMatchers.is(false));
-                MatcherAssert.assertThat(result.getTemplate().getString("extra_vars"), CoreMatchers.is("key: value"));
-            }
-        } finally {
-            server.stop(0);
-        }
-    }
-
-    @Test
-    void namedTemplateStillFetchesFullDetailsAndNumericLookupStillRequiresId() throws Exception {
-        AtomicInteger nameCalls = new AtomicInteger();
-        AtomicInteger detailCalls = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v2/ping/", exchange -> respond(exchange, "{\"version\":\"3.8.0\"}"));
-        server.createContext("/api/v2/job_templates/", exchange -> {
-            if(exchange.getRequestURI().getQuery() != null) {
-                nameCalls.incrementAndGet();
-                respond(exchange, "{\"count\":1,\"results\":[{\"id\":12}]}");
-            } else if(exchange.getRequestURI().getPath().endsWith("/13/")) {
-                respond(exchange, "{}");
-            } else {
-                detailCalls.incrementAndGet();
-                respond(exchange, "{\"id\":12,\"ask_variables_on_launch\":true}");
-            }
-        });
-        server.start();
-        try {
-            TowerConnector connector = new TowerConnector(
-                "http://127.0.0.1:" + server.getAddress().getPort(), null, null, "test-token", false, false);
-            JSONObject template = connector.getJobTemplate("deploy", "job");
-            MatcherAssert.assertThat(nameCalls.get(), CoreMatchers.is(1));
-            MatcherAssert.assertThat(detailCalls.get(), CoreMatchers.is(1));
-            MatcherAssert.assertThat(template.getBoolean("ask_variables_on_launch"), CoreMatchers.is(true));
-            AnsibleTowerException missingId = org.junit.jupiter.api.Assertions.assertThrows(
-                AnsibleTowerException.class, () -> connector.getJobTemplate("13", "job"));
-            MatcherAssert.assertThat(missingId.getMessage(), CoreMatchers.containsString("does not exist"));
-        } finally {
-            server.stop(0);
-        }
-    }
-
-    @Test
     public void transientTransportClassification_excludesTlsConfigurationFailures() {
         MatcherAssert.assertThat(
             TowerConnector.isTransientTransportFailure(new SocketTimeoutException("timed out")),
@@ -599,4 +536,67 @@ class TowerConnectorTest {
             server.stop(0);
         }
     }
+    @Test
+    void numericTemplatesFetchDetailsOnlyOnceAndRetainPromptValidationFields() throws Exception {
+        AtomicInteger detailCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/ping/", exchange -> respond(exchange, "{\"version\":\"3.8.0\"}"));
+        for(String endpoint : new String[] {"job_templates", "workflow_job_templates"}) {
+            server.createContext("/api/v2/" + endpoint + "/12/", exchange -> {
+                detailCalls.incrementAndGet();
+                respond(exchange, "{\"id\":12,\"ask_variables_on_launch\":true,\"ask_limit_on_launch\":false,\"extra_vars\":\"key: value\"}");
+            });
+        }
+        server.start();
+        try {
+            TowerConnector connector = new TowerConnector(
+                "http://127.0.0.1:" + server.getAddress().getPort(), null, null, "test-token", false, false);
+            for(String type : new String[] {"job", "workflow"}) {
+                detailCalls.set(0);
+                TowerConnector.ResolvedTemplate result = connector.resolveJobTemplate("12", type);
+                MatcherAssert.assertThat(detailCalls.get(), CoreMatchers.is(1));
+                MatcherAssert.assertThat(result.getTemplateType(), CoreMatchers.is(type));
+                MatcherAssert.assertThat(result.getTemplate().getLong("id"), CoreMatchers.is(12L));
+                MatcherAssert.assertThat(result.getTemplate().getBoolean("ask_variables_on_launch"), CoreMatchers.is(true));
+                MatcherAssert.assertThat(result.getTemplate().getBoolean("ask_limit_on_launch"), CoreMatchers.is(false));
+                MatcherAssert.assertThat(result.getTemplate().getString("extra_vars"), CoreMatchers.is("key: value"));
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void namedTemplateStillFetchesFullDetailsAndNumericLookupStillRequiresId() throws Exception {
+        AtomicInteger nameCalls = new AtomicInteger();
+        AtomicInteger detailCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/ping/", exchange -> respond(exchange, "{\"version\":\"3.8.0\"}"));
+        server.createContext("/api/v2/job_templates/", exchange -> {
+            if(exchange.getRequestURI().getQuery() != null) {
+                nameCalls.incrementAndGet();
+                respond(exchange, "{\"count\":1,\"results\":[{\"id\":12}]}");
+            } else if(exchange.getRequestURI().getPath().endsWith("/13/")) {
+                respond(exchange, "{}");
+            } else {
+                detailCalls.incrementAndGet();
+                respond(exchange, "{\"id\":12,\"ask_variables_on_launch\":true}");
+            }
+        });
+        server.start();
+        try {
+            TowerConnector connector = new TowerConnector(
+                "http://127.0.0.1:" + server.getAddress().getPort(), null, null, "test-token", false, false);
+            JSONObject template = connector.getJobTemplate("deploy", "job");
+            MatcherAssert.assertThat(nameCalls.get(), CoreMatchers.is(1));
+            MatcherAssert.assertThat(detailCalls.get(), CoreMatchers.is(1));
+            MatcherAssert.assertThat(template.getBoolean("ask_variables_on_launch"), CoreMatchers.is(true));
+            AnsibleTowerException missingId = org.junit.jupiter.api.Assertions.assertThrows(
+                AnsibleTowerException.class, () -> connector.getJobTemplate("13", "job"));
+            MatcherAssert.assertThat(missingId.getMessage(), CoreMatchers.containsString("does not exist"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
 }
