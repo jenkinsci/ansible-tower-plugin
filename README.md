@@ -169,6 +169,26 @@ Freestyle projects provide an **Ansible Tower** build step. Pipeline jobs use `a
 
 ![Run an Ansible Tower job from a Freestyle project](./docs/images/run_job_freestyle.png)
 
+### Job DSL output mode
+
+The Freestyle `ansibleTower` Job DSL step accepts either a Boolean or one of
+`'false'`, `'true'`, `'vars'`, and `'full'` for `importTowerLogs`. Omitting it defaults
+to `'false'`. For example:
+
+```groovy
+job('deploy') {
+    steps {
+        ansibleTower {
+            towerServer('tower')
+            jobTemplate('deploy')
+            importTowerLogs('full')
+        }
+    }
+}
+```
+
+Pipeline steps continue to use `towerLogLevel` for string output modes.
+
 ### Pipeline configuration
 
 The minimum Pipeline configuration is `towerServer`, `towerCredentialsId`, `jobTemplate`, and `jobType`. `towerCredentialsId` may be an empty string to use the globally configured credential.
