@@ -497,3 +497,11 @@ The HPI is generated at `target/ansible-tower.hpi`.
 - Contributions should include tests for behavior changes and pass `mvn verify`.
 
 This project is licensed under the MIT License.
+
+### Sliced job templates
+
+A controller may launch a job template as a workflow when job slicing is enabled.
+The plugin uses the launched resource type for status, result, cancellation, UI links,
+and the async job handle. When Tower output is enabled, it imports slice output,
+including sliced jobs nested inside another workflow. The configured template type
+still selects the launch endpoint.

@@ -24,6 +24,7 @@ public class TowerJob  implements Serializable {
     }
     public void setJobId(long jobId) { this.jobId = jobId; }
     public long getJobID() { return this.jobId; }
+    public String getTemplateType() { return this.templateType; }
 
     @SuppressWarnings("unused")
     public boolean isComplete() throws AnsibleTowerException {
