@@ -53,6 +53,8 @@ public class TowerJob  implements Serializable {
         return connection.getLogEventsOnce(this.jobId, this.templateType);
     }
 
+    public String getFailureMessage() { return this.connection.getFailureMessage(); }
+
     public HashMap<String, String> getExports() throws AnsibleTowerException {
         if(this.jobId == -1L) { throw new AnsibleTowerException("Job ID was not set"); }
         return this.connection.getJenkinsExports();

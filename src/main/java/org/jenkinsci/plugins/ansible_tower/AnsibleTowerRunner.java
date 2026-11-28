@@ -293,6 +293,9 @@ public class AnsibleTowerRunner {
             myTowerConnection.releaseToken();
             return failOperation(logger, "Failed to get exported variables", e);
         }
+        String failureMessage = wasSuccessful ? "" : this.myJob.getFailureMessage();
+        towerResults.put("JOB_FAILURE_MESSAGE", failureMessage);
+        envVars.put("TOWER_JOB_FAILURE_MESSAGE", failureMessage);
         for (Map.Entry<String, String> entrySet : jenkinsVariables.entrySet()) {
             if (verbose) {
                 logger.println("Receiving exported variable '" + entrySet.getKey() + "' from Tower job");
