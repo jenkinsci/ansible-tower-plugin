@@ -110,7 +110,10 @@ public class TowerProjectSync implements Serializable {
     }
 
     public void cancelSync() throws AnsibleTowerException {
-        HttpResponse response = this.connection.cancelExecution(syncData.getJSONObject("related").getString("cancel"));
+        JSONObject related = syncData.optJSONObject("related");
+        String endpoint = related != null && related.containsKey("cancel") ? related.getString("cancel")
+            : "/project_updates/" + getID() + "/cancel/";
+        HttpResponse response = this.connection.cancelExecution(endpoint);
         this.connection.releaseToken();
         // 202 is the expected response so we can ignore this
         // 405 can mean that the project sync can't be canceled

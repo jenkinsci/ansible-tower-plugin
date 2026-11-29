@@ -259,6 +259,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 logger.consoleWarning("Accepted response body is unavailable; checking the resource in Location");
                 return new RequestResponse(response, budget);
             }
+            recordUnconfirmedMutation(request, response);
             if(budget.remainingMillis() == 0 && !Thread.currentThread().isInterrupted()) {
                 SocketTimeoutException expired = new SocketTimeoutException("Tower HTTP request timed out at its deadline");
                 expired.initCause(failure);
@@ -267,11 +268,28 @@ public class TowerConnector implements Serializable, AutoCloseable {
             throw failure;
         } catch(RuntimeException failure) {
             request.abort();
+            recordUnconfirmedMutation(request, response);
             throw failure;
         } finally {
             cancellation.cancel(false);
             expiry.cancel(false);
             if(ownsBudget) { budgetContext().remove(); }
+        }
+    }
+
+    private void recordUnconfirmedMutation(HttpUriRequest request, HttpResponse response) {
+        String method = request.getMethod();
+        String endpoint = request.getURI().getPath();
+        if(!("PATCH".equals(method) || "POST".equals(method) && isOutcomeUncertainEndpoint(endpoint))) { return; }
+        int status = response == null ? 0 : response.getStatusLine().getStatusCode();
+        // A received rejection is different from a missing response or unreadable
+        // accepted response. Retry eligibility cannot establish mutation certainty.
+        if(status >= 400 && status < 500) { return; }
+        getOutcome().failure(Thread.currentThread().isInterrupted() ? TowerOperationOutcome.Error.INTERRUPTED
+            : TowerOperationOutcome.Error.TRANSPORT, true);
+        if("POST".equals(method)) {
+            logger.consoleWarning(unknownOutcomeMessage(endpoint, response == null ? "Jenkins did not receive a response"
+                : "Jenkins could not read the HTTP " + status + " response body"));
         }
     }
 
@@ -441,13 +459,14 @@ public class TowerConnector implements Serializable, AutoCloseable {
             else if(failure instanceof AnsibleTowerTransientException) {
                 error = ((AnsibleTowerTransientException) failure).getStatusCode() > 0
                     ? TowerOperationOutcome.Error.HTTP : TowerOperationOutcome.Error.TRANSPORT;
+            } else if(failure.getCause() instanceof IOException) {
+                error = TowerOperationOutcome.Error.TRANSPORT;
             } else {
                 String message = failure.getMessage() == null ? "" : failure.getMessage();
                 error = message.contains("invalid") || message.contains("forbidden") || message.contains("authenticate")
                     ? TowerOperationOutcome.Error.AUTH : TowerOperationOutcome.Error.HTTP;
             }
-            getOutcome().failure(error, failure instanceof AnsibleTowerTransientException
-                && (requestType == POST && isOutcomeUncertainEndpoint(endpoint) || requestType == PATCH));
+            getOutcome().failure(error, false);
             throw failure;
         } finally { if(owner) { context.remove(); } }
     }
@@ -574,17 +593,13 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
                 + ", exception=" + e.getClass().getSimpleName() + ", durationMs=" + durationMs;
             logger.consoleWarning(failure);
-            if(requestType == POST && isOutcomeUncertainEndpoint(endpoint)) {
-                logger.consoleWarning(unknownOutcomeMessage(endpoint,
-                    "Jenkins did not receive a response"));
-            }
             if(!Thread.currentThread().isInterrupted() && (isTransientTransportFailure(e)
                     || budgetContext().get() != null && budgetContext().get().remainingMillis() == 0)) {
                 throw new AnsibleTowerTransientException("Transient Tower transport failure: method="
                     + getMethodName(requestType) + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
                     + ", cause=" + e.getClass().getSimpleName(), e);
             }
-            throw new AnsibleTowerException("Unable to make tower request: "+ e.getMessage());
+            throw new AnsibleTowerException("Unable to make tower request: "+ e.getMessage(), e);
         }
 
         int statusCode = response.getStatusLine().getStatusCode();

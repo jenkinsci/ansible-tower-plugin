@@ -305,10 +305,9 @@ public class AnsibleTowerRunner {
                 pollingResult = new JobPollingCoordinator(this.myJob, logger, importTowerLogs)
                     .waitForCompletion();
             } catch (InterruptedException interrupted) {
-                boolean result = this.cancelJob(logger);
-                Thread.currentThread().interrupt();
-                return result;
+                return this.cancelJob(logger);
             } catch (AnsibleTowerException e) {
+                if (Thread.currentThread().isInterrupted()) { return this.cancelJob(logger); }
                 return failOperation(logger, "Failed to poll job status from Tower", e);
             }
 
@@ -368,24 +367,34 @@ public class AnsibleTowerRunner {
     }
 
     public boolean cancelJob(PrintStream logger) {
-        currentOutcome.interrupted();
+        // Cancellation owns a fresh bounded request window. The interrupted request
+        // must not prevent its I/O; restore the caller's interruption on every exit.
+        Thread.interrupted();
         milestone(logger, "Attempting to cancel launched Tower job");
         try {
             this.myJob.cancelJob();
             return fail(logger, "Tower job cancellation was requested after the Jenkins operation was interrupted");
         } catch (AnsibleTowerException ae) {
             return fail(logger, "Failed to cancel Tower job after interruption: " + ae.getMessage());
+        } finally {
+            currentOutcome.interrupted();
+            if(operationResults != null) { currentOutcome.publish(operationResults); }
+            Thread.currentThread().interrupt();
         }
     }
 
     public boolean cancelProjectSync(PrintStream logger, TowerProjectSync projectSync) {
-        currentOutcome.interrupted();
+        Thread.interrupted();
         milestone(logger, "Attempting to cancel project sync");
         try {
             projectSync.cancelSync();
             return fail(logger, "Tower project sync cancellation was requested after the Jenkins operation was interrupted");
         } catch (AnsibleTowerException ae) {
             return fail(logger, "Failed to cancel Tower project sync after interruption: " + ae.getMessage());
+        } finally {
+            currentOutcome.interrupted();
+            if(operationResults != null) { currentOutcome.publish(operationResults); }
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -490,12 +499,14 @@ public class AnsibleTowerRunner {
                             logger.println(event);
                         }
                     } catch (AnsibleTowerException e) {
+                        if (Thread.currentThread().isInterrupted()) { return this.cancelProjectSync(logger, projectSync); }
                         return fail(logger, "Failed to get project sync events from Tower: " + e.getMessage());
                     }
                 }
                 try {
                     syncCompleted = projectSync.isComplete();
                 } catch (AnsibleTowerException e) {
+                    if (Thread.currentThread().isInterrupted()) { return this.cancelProjectSync(logger, projectSync); }
                     return fail(logger, "Failed to get project sync status from Tower: " + e.getMessage());
                 }
                 if (!syncCompleted) {
@@ -519,6 +530,7 @@ public class AnsibleTowerRunner {
                         logger.println(event);
                     }
                 } catch (AnsibleTowerException e) {
+                    if (Thread.currentThread().isInterrupted()) { return this.cancelProjectSync(logger, projectSync); }
                     return fail(logger, "Failed to get final project sync events from Tower: " + e.getMessage());
                 }
             }
@@ -527,6 +539,7 @@ public class AnsibleTowerRunner {
             try {
                 wasSuccessful = projectSync.wasSuccessful();
             } catch (AnsibleTowerException e) {
+                if (Thread.currentThread().isInterrupted()) { return this.cancelProjectSync(logger, projectSync); }
                 return fail(logger, "Failed to get project sync completion status: " + e.getMessage());
             }
             towerResults.put("SYNC_RESULT", wasSuccessful ? "SUCCESS" : "FAILED");

@@ -17,6 +17,8 @@ workflow log traversal or task-failure-message features. GET log policy is outsi
 | Avoid multiplying the timeout by retry count | Monotonic budget tests, slow-body and slow-drip HTTP fixtures |
 | Honor backpressure and bound retries | Jitter growth and Retry-After seconds/date/overflow tests |
 | Stop on user cancellation | In-flight interruption test and scoped cancellation deadline |
+| Cancel an accepted execution when status I/O or retry sleep is interrupted | InterruptedExecutionTest: job, workflow and project sync; exact cancel POST count, restored interrupt flag, cancellation rejection/deadline |
+| Keep unreadable accepted mutations distinct from requests never dispatched | MutationResponseTest: truncated/malformed chunked launch/sync responses; AdaptiveTransportTest: interruption before dispatch versus during an accepted response |
 | Preserve existing defaults and overrides | Per-step binding, config round trips, installation and serialization tests |
 | Close HTTP resources on error/success | Real pool lease, response-body failure, reopen and constructor-failure tests |
 
@@ -44,6 +46,17 @@ verified on the particular deployment before claiming universal AAP compatibilit
 Existing strict Pipeline behavior remains the default. The new metadata explains an
 adapter failure without fabricating an AAP terminal result. A non-throwing caller must
 explicitly handle UNKNOWN/NOT_LAUNCHED instead of assuming success.
+
+Interruption during accepted-job monitoring triggers best-effort remote cancellation,
+including when HTTP aborts or retry sleep surface as AnsibleTowerException. The runner
+temporarily clears the interrupt flag for cancellation's separate bounded request window
+and restores both the flag and INTERRUPTED metadata even if cancellation fails. A cancel
+acknowledgement still does not establish a terminal canceled execution status.
+
+Mutation certainty is recorded at the transport boundary, independently of retry
+classification. Missing responses and unreadable accepted bodies, including malformed
+chunk framing, remain UNKNOWN without a repeat POST. A received 4xx rejection or an
+interruption before dispatch does not assert that a launch was sent.
 
 ## Verification provenance
 

@@ -13,6 +13,62 @@ import org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerException;
 import org.junit.jupiter.api.Test;
 
 class AdaptiveTransportTest {
+    @Test void interruptedAcceptedLaunchWithoutLocationRemainsUnknown() throws Exception {
+        CountDownLatch accepted = new CountDownLatch(1), release = new CountDownLatch(1);
+        var caller = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        try(Fixture f = new Fixture()) {
+            AtomicInteger posts = new AtomicInteger();
+            f.server.createContext("/api/controller/v2/job_templates/12/launch/", e -> {
+                posts.incrementAndGet();
+                e.sendResponseHeaders(201, 100);
+                try(var out = e.getResponseBody()) {
+                    out.write('{'); out.flush(); accepted.countDown(); release.await(10, TimeUnit.SECONDS);
+                } catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch(IOException disconnected) { /* interrupted caller */ }
+            });
+            try(TowerConnector c = f.connector(10, 10)) {
+                CompletableFuture<?> execution = CompletableFuture.runAsync(() -> {
+                    caller.set(Thread.currentThread());
+                    try {
+                        assertThrows(AnsibleTowerException.class,
+                            () -> c.submitTemplate(12, null, null, null, null, null, null, null, null, "job"));
+                        assertTrue(Thread.currentThread().isInterrupted());
+                    } finally { Thread.interrupted(); }
+                });
+                try {
+                    assertTrue(accepted.await(5, TimeUnit.SECONDS));
+                    caller.get().interrupt(); execution.get(3, TimeUnit.SECONDS);
+                    Properties result = new Properties(); c.getOutcome().publish(result);
+                    assertEquals("UNKNOWN", result.getProperty("OPERATION_STATE"));
+                    assertEquals("INTERRUPTED", result.getProperty("ERROR_TYPE"));
+                    assertFalse(result.containsKey("JOB_RESULT"));
+                    assertEquals(1, posts.get());
+                } finally { release.countDown(); }
+            }
+        } finally { release.countDown(); }
+    }
+
+    @Test void interruptionBeforeDispatchDoesNotClaimThatLaunchWasSent() throws Exception {
+        try(Fixture f = new Fixture()) {
+            AtomicInteger posts = new AtomicInteger();
+            f.server.createContext("/api/controller/v2/job_templates/12/launch/", e -> {
+                posts.incrementAndGet(); respond(e, 201, "{\"id\":99}");
+            });
+            try(TowerConnector c = f.connector(2, 2)) {
+                try {
+                    Thread.currentThread().interrupt();
+                    assertThrows(AnsibleTowerException.class,
+                        () -> c.submitTemplate(12, null, null, null, null, null, null, null, null, "job"));
+                    assertTrue(Thread.currentThread().isInterrupted());
+                } finally { Thread.interrupted(); }
+                Properties result = new Properties(); c.getOutcome().publish(result);
+                assertEquals("NOT_LAUNCHED", result.getProperty("OPERATION_STATE"));
+                assertEquals("INTERRUPTED", result.getProperty("ERROR_TYPE"));
+                assertEquals(0, posts.get());
+            }
+        }
+    }
+
     @Test void projectSyncRestoresRelatedMetadataAfterItsLaunchBodyDeadline() throws Exception {
         try(Fixture f=new Fixture()) {
             AtomicInteger posts=new AtomicInteger();
