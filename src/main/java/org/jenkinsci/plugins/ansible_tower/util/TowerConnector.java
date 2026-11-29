@@ -78,6 +78,9 @@ public class TowerConnector implements Serializable {
 
     private boolean removeColor = true;
     private boolean getFullLogs = false;
+    private static final int MAX_FAILURE_MESSAGE_LENGTH = 16384;
+    private StringBuilder failureMessages = new StringBuilder();
+    private Set<String> failureEventIds = new HashSet<String>();
     private HashMap<String, String> jenkinsExports = new HashMap<String, String>();
 
     public TowerConnector(String url, String username, String password) { this(url, username, password, null, false, false); }
@@ -131,6 +134,7 @@ public class TowerConnector implements Serializable {
     public void setGetWorkflowChildLogs(boolean importChildWorkflowLogs) { this.importChildWorkflowLogs = importChildWorkflowLogs; }
     public void setGetFullLogs(boolean getFullLogs) { this.getFullLogs = getFullLogs; }
     public HashMap<String, String> getJenkinsExports() { return jenkinsExports; }
+    public String getFailureMessage() { return failureMessages == null ? "" : failureMessages.toString(); }
 
     static String normalizeBaseURL(String baseURL) {
         if(baseURL != null) {
@@ -1380,6 +1384,32 @@ public class TowerConnector implements Serializable {
         return events;
     }
 
+    private void captureFailureMessage(long jobID, JSONObject event) {
+        String eventType = event.optString("event", "");
+        if(!"runner_on_failed".equals(eventType) && !"runner_on_unreachable".equals(eventType)) { return; }
+        JSONObject data = event.optJSONObject("event_data");
+        if(data == null || data.optBoolean("ignore_errors", false) || data.optBoolean("_ansible_no_log", false)) { return; }
+        JSONObject result = data.optJSONObject("res");
+        if(result == null || result.optBoolean("_ansible_no_log", false) || result.containsKey("censored")) { return; }
+        if(failureMessages == null) { failureMessages = new StringBuilder(); }
+        if(failureEventIds == null) { failureEventIds = new HashSet<String>(); }
+        if(failureMessages.length() >= MAX_FAILURE_MESSAGE_LENGTH) { return; }
+        String key = jobID + ":" + event.getLong("id");
+        if(failureEventIds.contains(key)) { return; }
+        String message = result.optString("stderr", "");
+        if(message.isBlank()) { message = result.optString("msg", ""); }
+        if(message.isBlank()) { message = result.optString("stdout", ""); }
+        if(message.isBlank()) { message = event.optString("stdout", ""); }
+        if(message.isBlank()) { return; }
+        failureEventIds.add(key);
+        String task = data.optString("task", "");
+        String host = data.optString("host", "");
+        String entry = (failureMessages.length() == 0 ? "" : "\n")
+            + (task.isBlank() ? "" : task + ": ") + (host.isBlank() ? "" : "[" + host + "] ") + removeColor(message);
+        int remaining = MAX_FAILURE_MESSAGE_LENGTH - failureMessages.length();
+        failureMessages.append(entry, 0, Math.min(entry.length(), remaining));
+    }
+
     private Vector<String> logJobEvents(long jobID) throws AnsibleTowerException {
         Vector<String> events = new Vector<String>();
         if(!this.logIdForJobs.containsKey(jobID)) { this.logIdForJobs.put(jobID, 0L); }
@@ -1404,6 +1434,7 @@ public class TowerConnector implements Serializable {
                     for (Object anEvent : responseObject.getJSONArray("results")) {
                         JSONObject eventObject = (JSONObject) anEvent;
                         long eventId = eventObject.getLong("id");
+                        captureFailureMessage(jobID, eventObject);
                         String stdOut = eventObject.getString("stdout");
                         if(this.getFullLogs) {
                             try {

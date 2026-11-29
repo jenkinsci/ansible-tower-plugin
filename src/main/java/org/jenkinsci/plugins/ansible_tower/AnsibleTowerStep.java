@@ -333,7 +333,7 @@ public class AnsibleTowerStep extends AbstractStepImpl {
             if(step.getThrowExceptionWhenFail() != null) { throwExceptionWhenFail = step.getThrowExceptionWhenFail(); }
             boolean async = false;
             if(step.getAsync() != null) { async = step.getAsync(); }
-            Properties map = new Properties();
+            Properties map = new org.jenkinsci.plugins.ansible_tower.util.TowerStepResult();
             boolean runResult;
             try {
                 runResult = runner.runJobTemplate(

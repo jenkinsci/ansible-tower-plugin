@@ -186,7 +186,7 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
             if(step.getVerbose() != null) { verbose = step.getVerbose(); }
             boolean throwExceptionWhenFail = true;
             if(step.getThrowExceptionWhenFail() != null) { throwExceptionWhenFail = step.getThrowExceptionWhenFail(); }
-            Properties map = new Properties();
+            Properties map = new org.jenkinsci.plugins.ansible_tower.util.TowerStepResult();
             boolean runResult;
             try {
                 runResult = runner.projectRevision(
