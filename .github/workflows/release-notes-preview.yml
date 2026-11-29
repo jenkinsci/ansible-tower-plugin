@@ -1,0 +1,52 @@
+name: Release notes preview
+
+on:
+  pull_request:
+    paths:
+      - '.github/release-drafter.yml'
+      - '.github/workflows/release-notes-preview.yml'
+      - '.github/scripts/verify-release-notes.mjs'
+      - 'docs/RELEASING.md'
+      - 'docs/UPGRADING.md'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: release-drafter/release-drafter
+          ref: 34d80673e067bdc0c24568d3af899c216adcfaa9
+          path: .release-drafter
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Install upstream parser dependencies without lifecycle scripts
+        run: npm ci --prefix .release-drafter --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Verify classification and CD eligibility
+        run: node .github/scripts/verify-release-notes.mjs .release-drafter
+      # Parse the PR's local config with exactly the version pinned by maven-cd.
+      # This job cannot deploy, publish, tag, or update the draft.
+      - uses: release-drafter/release-drafter@34d80673e067bdc0c24568d3af899c216adcfaa9 # v7.7.0
+        id: draft
+        with:
+          config-name: file:/.github/release-drafter.yml
+          commitish: master
+          name: next
+          tag: next
+          version: next
+          dry-run: true
+          publish: false
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Show generated notes
+        env:
+          RELEASE_NOTES: ${{ steps.draft.outputs.body }}
+        run: printf '%s\n' "$RELEASE_NOTES" >> "$GITHUB_STEP_SUMMARY"

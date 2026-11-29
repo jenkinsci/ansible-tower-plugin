@@ -1,0 +1,101 @@
+# Keep Jenkins' labels/replacers; override the category list to add a runtime fallback
+# before Other changes. maven-cd pins Release Drafter v7.7.0, which supports paths.
+_extends: github:jenkinsci/.github:release-drafter.yml
+
+categories:
+  - title: 💥 Breaking changes
+    exclusive: true
+    when:
+      labels:
+        - breaking
+  - title: 🚨 Removed
+    exclusive: true
+    when:
+      labels:
+        - removed
+  - title: 🎉 Major features and improvements
+    exclusive: true
+    when:
+      labels:
+        - major-enhancement
+        - major-rfe
+  - title: 🐛 Major bug fixes
+    exclusive: true
+    when:
+      labels:
+        - major-bug
+  - title: ⚠️ Deprecated
+    exclusive: true
+    when:
+      labels:
+        - deprecated
+  - title: 🚀 New features and improvements
+    exclusive: true
+    when:
+      labels:
+        - enhancement
+        - feature
+        - rfe
+  - title: 🐛 Bug fixes
+    exclusive: true
+    when:
+      labels:
+        - bug
+        - fix
+        - bugfix
+        - regression
+        - regression-fix
+  - title: 🌐 Localization and translation
+    exclusive: true
+    when:
+      labels:
+        - localization
+  - title: 👷 Changes for plugin developers
+    exclusive: true
+    when:
+      labels:
+        - developer
+  - title: 📝 Documentation updates
+    exclusive: true
+    when:
+      labels:
+        - documentation
+  - title: 👻 Maintenance
+    exclusive: true
+    when:
+      labels:
+        - chore
+        - internal
+        - maintenance
+  - title: 🚦 Tests
+    exclusive: true
+    when:
+      labels:
+        - test
+        - tests
+  # Default label used by Dependabot
+  - title: 📦 Dependency updates
+    exclusive: true
+    when:
+      labels:
+        - dependencies
+    collapse-after: 15
+  # Labels remain authoritative. Unlabelled runtime PRs must not stall automatic releases.
+  - title: 🚀 Runtime changes
+    exclusive: true
+    when:
+      paths:
+        - 'src/main/**'
+  - title: ✍ Other changes
+  - type: "pre-exclude"
+    when:
+      labels:
+        - reverted
+        - no-changelog
+        - skip-changelog
+        - invalid
+
+template: |
+  $CHANGES
+
+  Before upgrading, read the [upgrade guide](https://github.com/jenkinsci/ansible-tower-plugin/blob/master/docs/UPGRADING.md).

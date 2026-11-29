@@ -1,0 +1,11 @@
+<div>
+    Force Trust Cert skips HTTPS certificate-chain and hostname verification for this
+    installation only, whether its URL uses a DNS name or IP address. This allows
+    self-signed, untrusted, expired, or hostname-mismatched server certificates.
+    An attacker able to intercept the connection could capture credentials and
+    control responses. Prefer trusting the server CA in the Jenkins JVM truststore
+    and using a valid certificate matching the endpoint's DNS name or IP address.
+    The default is disabled. Saved Force Trust Cert settings are honored again
+    after upgrade; review this checkbox before running jobs.
+    This option does not enable redirects, weak TLS protocols, or encryption for HTTP URLs.
+</div>

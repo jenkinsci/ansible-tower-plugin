@@ -41,11 +41,6 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
     private String towerCredentialsId;
     private Integer towerReadTimeoutSeconds;
     private Integer towerRequestTimeoutSeconds;
-    /**
-     * Retained only so Jenkins can load configuration written by older plugin versions.
-     * Certificate validation is always enforced.
-     */
-    @Deprecated
     private final boolean towerTrustCert;
     private final boolean enableDebugging;
     private Run run;
@@ -95,7 +90,6 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
         towerRequestTimeoutSeconds = TowerHttpTimeouts.validateSeconds("towerRequestTimeoutSeconds", value);
     }
 
-    @Deprecated
     public boolean getTowerTrustCert() {
         return this.towerTrustCert;
     }
@@ -196,6 +190,23 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 null, enableDebugging);
         }
 
+        @Deprecated
+        @StaplerNotDispatchable
+        public FormValidation doTestTowerConnection(String towerURL, String towerApiBasePath,
+                String towerCredentialsId, String towerReadTimeoutSeconds, String towerRequestTimeoutSeconds,
+                boolean enableDebugging) {
+            return doTestTowerConnection(towerURL, towerApiBasePath, towerCredentialsId, towerReadTimeoutSeconds,
+                towerRequestTimeoutSeconds, enableDebugging, false);
+        }
+
+        /** Retained for callers using the original Force Trust Cert signature. */
+        @StaplerNotDispatchable
+        public FormValidation doTestTowerConnection(String towerURL, String towerApiBasePath,
+                String towerCredentialsId, boolean towerTrustCert, boolean enableDebugging) {
+            return doTestTowerConnection(towerURL, towerApiBasePath, towerCredentialsId, null, null,
+                enableDebugging, towerTrustCert);
+        }
+
         // This requires a POST method to protect from CSFR
         @POST
         public FormValidation doTestTowerConnection(
@@ -204,7 +215,8 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 @QueryParameter("towerCredentialsId") final String towerCredentialsId,
                 @QueryParameter("towerReadTimeoutSeconds") final String towerReadTimeoutSeconds,
                 @QueryParameter("towerRequestTimeoutSeconds") final String towerRequestTimeoutSeconds,
-                @QueryParameter("enableDebugging") final boolean enableDebugging
+                @QueryParameter("enableDebugging") final boolean enableDebugging,
+                @QueryParameter("towerTrustCert") final boolean towerTrustCert
         ) {
             // Also, validate that we are an Administrator
             Jenkins.getInstance().checkPermission(Jenkins.ADMINISTER);
@@ -213,10 +225,14 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
             try {
                 int readTimeout = parseReadTimeoutSeconds(towerReadTimeoutSeconds);
                 TowerConnector testConnector = TowerInstallation.getTowerConnectorStatic(towerURL, towerCredentialsId,
-                    false, enableDebugging, null, towerApiBasePath, new TowerHttpTimeouts(null, null, readTimeout,
+                    towerTrustCert, enableDebugging, null, towerApiBasePath, new TowerHttpTimeouts(null, null, readTimeout,
                         TowerHttpTimeouts.validateSeconds("towerRequestTimeoutSeconds", towerRequestTimeoutSeconds)));
-                testConnector.testConnection();
-                return FormValidation.ok("Success");
+                try(testConnector) {
+                    testConnector.testConnection();
+                    return towerTrustCert
+                        ? FormValidation.warning("Connection succeeded with Force Trust Cert enabled: HTTPS certificate and hostname verification is disabled")
+                        : FormValidation.ok("Success");
+                }
             } catch (Exception e) {
                 return FormValidation.error(e.getMessage());
             }
