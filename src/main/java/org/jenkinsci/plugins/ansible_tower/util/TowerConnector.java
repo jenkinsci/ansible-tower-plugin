@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 import net.sf.json.JSONObject;
+import net.sf.json.JSONNull;
 import org.apache.commons.codec.binary.Base64;
 
 import org.apache.http.HttpResponse;
@@ -1422,6 +1423,8 @@ public class TowerConnector implements Serializable, AutoCloseable {
         HashMap<Long, Long> previousJobs = logIdForJobs;
         HashMap<String, Long> previousUpdates = logIdForUpdates;
         HashMap<String, String> previousExports = jenkinsExports;
+        StringBuilder previousFailureMessages = failureMessages;
+        Set<String> previousFailureEventIds = failureEventIds;
         processedWorkflowNodeIds = new HashMap<>();
         for(Map.Entry<Long, Set<Long>> entry : previousNodes.entrySet()) {
             processedWorkflowNodeIds.put(entry.getKey(), new HashSet<>(entry.getValue()));
@@ -1429,6 +1432,8 @@ public class TowerConnector implements Serializable, AutoCloseable {
         logIdForJobs = new HashMap<>(previousJobs);
         logIdForUpdates = previousUpdates == null ? new HashMap<>() : new HashMap<>(previousUpdates);
         jenkinsExports = new HashMap<>(previousExports);
+        failureMessages = previousFailureMessages == null ? new StringBuilder() : new StringBuilder(previousFailureMessages);
+        failureEventIds = previousFailureEventIds == null ? new HashSet<>() : new HashSet<>(previousFailureEventIds);
         try {
             Vector<String> events = readLogEventsOnce(jobID, templateType);
             // Keep the live map returned to existing Java/async callers intact.
@@ -1441,6 +1446,8 @@ public class TowerConnector implements Serializable, AutoCloseable {
             logIdForJobs = previousJobs;
             logIdForUpdates = previousUpdates;
             jenkinsExports = previousExports;
+            failureMessages = previousFailureMessages;
+            failureEventIds = previousFailureEventIds;
             throw failure;
         }
     }
@@ -1504,16 +1511,14 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     long eventId = anEvent.getLong("id");
                     if(processed.contains(eventId)) { continue; }
 
-                    if(!anEvent.containsKey("summary_fields")) { continue; }
-
-                    JSONObject summaryFields = anEvent.getJSONObject("summary_fields");
-                    if(!summaryFields.containsKey("job")) { continue; }
-                    JSONObject templateType = summaryFields.optJSONObject(UNIFIED_JOB_TEMPLATE);
-                    if(templateType == null) { templateType = new JSONObject(); }
-                    JSONObject job = summaryFields.getJSONObject("job");
+                    JSONObject summaryFields = jsonObject(anEvent, "summary_fields");
+                    JSONObject job = jsonObject(summaryFields, "job");
+                    if(job == null) { continue; }
+                    JSONObject templateType = jsonObject(summaryFields, UNIFIED_JOB_TEMPLATE);
                     // Sliced children may have a job template but execute as a workflow job.
-                    String jobType = job.optString("type", templateType.optString(UNIFIED_JOB_TYPE, ""));
-                    if(!TERMINAL_JOB_STATUSES.contains(job.optString("status", "").toLowerCase(Locale.ROOT))) {
+                    String jobType = jsonString(job, "type");
+                    if(jobType.isBlank()) { jobType = jsonString(templateType, UNIFIED_JOB_TYPE); }
+                    if(!TERMINAL_JOB_STATUSES.contains(jsonString(job, "status").toLowerCase(Locale.ROOT))) {
                         continue;
                     }
 
@@ -1634,26 +1639,38 @@ public class TowerConnector implements Serializable, AutoCloseable {
         return events;
     }
 
+    private static JSONObject jsonObject(JSONObject object, String key) {
+        if(object == null || object.isNullObject()) { return null; }
+        JSONObject value = object.optJSONObject(key);
+        return value == null || value.isNullObject() ? null : value;
+    }
+
+    private static String jsonString(JSONObject object, String key) {
+        if(object == null || object.isNullObject()) { return ""; }
+        Object value = object.opt(key);
+        return value == null || value instanceof JSONNull ? "" : value.toString();
+    }
+
     private void captureFailureMessage(long jobID, JSONObject event) {
-        String eventType = event.optString("event", "");
+        String eventType = jsonString(event, "event");
         if(!"runner_on_failed".equals(eventType) && !"runner_on_unreachable".equals(eventType)) { return; }
-        JSONObject data = event.optJSONObject("event_data");
+        JSONObject data = jsonObject(event, "event_data");
         if(data == null || data.optBoolean("ignore_errors", false) || data.optBoolean("_ansible_no_log", false)) { return; }
-        JSONObject result = data.optJSONObject("res");
+        JSONObject result = jsonObject(data, "res");
         if(result == null || result.optBoolean("_ansible_no_log", false) || result.containsKey("censored")) { return; }
         if(failureMessages == null) { failureMessages = new StringBuilder(); }
         if(failureEventIds == null) { failureEventIds = new HashSet<String>(); }
         if(failureMessages.length() >= MAX_FAILURE_MESSAGE_LENGTH) { return; }
         String key = jobID + ":" + event.getLong("id");
         if(failureEventIds.contains(key)) { return; }
-        String message = result.optString("stderr", "");
-        if(message.isBlank()) { message = result.optString("msg", ""); }
-        if(message.isBlank()) { message = result.optString("stdout", ""); }
-        if(message.isBlank()) { message = event.optString("stdout", ""); }
+        String message = jsonString(result, "stderr");
+        if(message.isBlank()) { message = jsonString(result, "msg"); }
+        if(message.isBlank()) { message = jsonString(result, "stdout"); }
+        if(message.isBlank()) { message = jsonString(event, "stdout"); }
         if(message.isBlank()) { return; }
         failureEventIds.add(key);
-        String task = data.optString("task", "");
-        String host = data.optString("host", "");
+        String task = jsonString(data, "task");
+        String host = jsonString(data, "host");
         String entry = (failureMessages.length() == 0 ? "" : "\n")
             + (task.isBlank() ? "" : task + ": ") + (host.isBlank() ? "" : "[" + host + "] ") + removeColor(message);
         int remaining = MAX_FAILURE_MESSAGE_LENGTH - failureMessages.length();

@@ -14,7 +14,6 @@ import org.jenkinsci.plugins.ansible_tower.util.TowerInstallation;
 import org.jenkinsci.plugins.ansible_tower.util.TowerLogger;
 import org.jenkinsci.plugins.workflow.steps.AbstractStepDescriptorImpl;
 import org.jenkinsci.plugins.workflow.steps.AbstractStepImpl;
-import org.jenkinsci.plugins.workflow.steps.AbstractSynchronousNonBlockingStepExecution;
 import org.jenkinsci.plugins.workflow.steps.StepContextParameter;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -173,7 +172,7 @@ public class AnsibleTowerProjectSyncStep extends AbstractStepImpl {
     }
 
 
-    public static final class AnsibleTowerProjectSyncStepExecution extends AbstractSynchronousNonBlockingStepExecution<Properties> {
+    public static final class AnsibleTowerProjectSyncStepExecution extends TowerStepExecution {
         private static final long serialVersionUID = 1L;
 
         @Inject
@@ -200,7 +199,7 @@ public class AnsibleTowerProjectSyncStep extends AbstractStepImpl {
 
 
         @Override
-        protected Properties run() throws AbortException {
+        protected Properties runOperation() throws AbortException {
             if ((computer == null) || (computer.getNode() == null)) {
                 throw new AbortException("The Ansible Tower Project Sync build step requires to be launched on a node");
             }

@@ -17,7 +17,6 @@ import org.jenkinsci.plugins.ansible_tower.util.TowerInstallation;
 import org.jenkinsci.plugins.ansible_tower.util.TowerLogger;
 import org.jenkinsci.plugins.workflow.steps.AbstractStepDescriptorImpl;
 import org.jenkinsci.plugins.workflow.steps.AbstractStepImpl;
-import org.jenkinsci.plugins.workflow.steps.AbstractSynchronousNonBlockingStepExecution;
 import org.jenkinsci.plugins.workflow.steps.StepContextParameter;
 import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -150,7 +149,7 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
     }
 
 
-    public static final class AnsibleTowerProjectRevisionStepExecution extends AbstractSynchronousNonBlockingStepExecution<Properties> {
+    public static final class AnsibleTowerProjectRevisionStepExecution extends TowerStepExecution {
         private static final long serialVersionUID = 1L;
 
         @Inject
@@ -177,7 +176,7 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
 
 
         @Override
-        protected Properties run() throws AbortException {
+        protected Properties runOperation() throws AbortException {
             if ((computer == null) || (computer.getNode() == null)) {
                 throw new AbortException("The Ansible Tower Project Revision build step requires to be launched on a node");
             }
