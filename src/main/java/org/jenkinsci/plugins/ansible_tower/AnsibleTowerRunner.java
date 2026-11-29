@@ -5,6 +5,7 @@ package org.jenkinsci.plugins.ansible_tower;
     The intention is to abstract the "work" from the two Jenkins classes
  */
 
+import hudson.AbortException;
 import hudson.EnvVars;
 import hudson.FilePath;
 import hudson.Plugin;
@@ -36,6 +37,38 @@ public class AnsibleTowerRunner {
     private String lastFailureMessage = "Ansible Tower operation failed";
 
     public String getLastFailureMessage() { return lastFailureMessage; }
+
+    static Properties completeStep(boolean runResult, boolean throwExceptionWhenFail, Throwable stopCause,
+            AnsibleTowerRunner runner, Properties result) throws Exception {
+        // Always clear the interrupt flag before returning the pooled step worker thread.
+        boolean interrupted = Thread.interrupted();
+        if(stopCause != null || interrupted) {
+            if(stopCause instanceof Exception) { throw (Exception) stopCause; }
+            if(stopCause instanceof Error) { throw (Error) stopCause; }
+            InterruptedException failure = new InterruptedException(runner.getLastFailureMessage());
+            if(stopCause != null) { failure.initCause(stopCause); }
+            throw failure;
+        }
+        if(!runResult && throwExceptionWhenFail) {
+            throw new AbortException(runner.getLastFailureMessage());
+        }
+        return result;
+    }
+
+    static Exception handleStepRuntimeFailure(String operation, RuntimeException failure, Throwable stopCause) {
+        boolean interrupted = Thread.interrupted();
+        if(stopCause != null || interrupted) {
+            if(stopCause != null) {
+                stopCause.addSuppressed(failure);
+                if(stopCause instanceof Exception) { return (Exception) stopCause; }
+                if(stopCause instanceof Error) { throw (Error) stopCause; }
+            }
+            InterruptedException cause = new InterruptedException(TowerLogger.reportUnexpected(operation, failure));
+            cause.initCause(stopCause != null ? stopCause : failure);
+            return cause;
+        }
+        return new AbortException(TowerLogger.reportUnexpected(operation, failure));
+    }
 
     private boolean fail(PrintStream console, String message) {
         currentOutcome.integrationFailure();

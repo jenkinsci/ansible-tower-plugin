@@ -124,6 +124,9 @@ public class AnsibleTowerProjectRevisionFreestyle extends Builder {
 				Boolean.TRUE.equals(this.verbose),
 				envVars, build.getWorkspace(), build, new Properties(), this.getHttpTimeouts()
 		);
+		if(Thread.interrupted()) {
+			throw new InterruptedException(runner.getLastFailureMessage());
+		}
 		if(runResult) {
 			build.setResult(Result.SUCCESS);
 		} else {

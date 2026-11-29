@@ -51,6 +51,118 @@ class InterruptedExecutionTest {
         checkCancellation(j, false, false, Phase.STATUS_IO, 202, true);
     }
 
+    @Test void pipelineTimeoutPreservesAbortedAndBlocksDownstreamSteps(JenkinsRule j) throws Exception {
+        try(var f = new AdaptiveExecutionTest.Fixture(j)) {
+            AtomicInteger jobCancels = new AtomicInteger(), syncCancels = new AtomicInteger();
+            AtomicBoolean canceledCurrent = new AtomicBoolean();
+            CountDownLatch releasePatch = new CountDownLatch(1);
+            f.server.createContext("/api/controller/v2/workflow_job_templates/1/", e -> {
+                boolean launch = e.getRequestURI().getPath().endsWith("launch/");
+                respond(e, launch ? 201 : 200, launch ? "{\"id\":101,\"type\":\"workflow_job\"}" : "{\"id\":1}");
+            });
+            f.server.createContext("/api/controller/v2/workflow_jobs/101/", e -> {
+                if(e.getRequestURI().getPath().endsWith("cancel/")) {
+                    if("GET".equals(e.getRequestMethod())) {
+                        respond(e, 200, "{\"can_cancel\":" + (!canceledCurrent.get()) + "}");
+                    } else {
+                        jobCancels.incrementAndGet();
+                        canceledCurrent.set(true);
+                        respond(e, 202, "{}");
+                    }
+                    return;
+                }
+                respond(e, 200, "{\"id\":101,\"status\":\"running\",\"finished\":null,\"failed\":false}");
+            });
+            f.server.createContext("/api/controller/v2/projects/12/", e -> {
+                String path = e.getRequestURI().getPath();
+                if(path.endsWith("/update/")) {
+                    if("GET".equals(e.getRequestMethod())) { respond(e, 200, "{\"can_update\":true}"); }
+                    else {
+                        respond(e, 202, "{\"id\":202,\"url\":\"/api/controller/v2/project_updates/202/\","
+                            + "\"related\":{\"cancel\":\"/api/controller/v2/project_updates/202/cancel/\"}}");
+                    }
+                } else if("PATCH".equals(e.getRequestMethod())) {
+                    try { releasePatch.await(15, TimeUnit.SECONDS); }
+                    catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    finally { e.close(); }
+                } else {
+                    respond(e, 200, "{\"id\":12,\"scm_type\":\"git\",\"related\":{\"update\":\"/api/controller/v2/projects/12/update/\"}}");
+                }
+            });
+            f.server.createContext("/api/controller/v2/project_updates/202/", e -> {
+                if(e.getRequestURI().getPath().endsWith("cancel/")) {
+                    syncCancels.incrementAndGet();
+                    respond(e, 202, "{}");
+                } else {
+                    respond(e, 200, "{\"id\":202,\"status\":\"running\",\"finished\":null,\"failed\":false,"
+                        + "\"related\":{\"cancel\":\"/api/controller/v2/project_updates/202/cancel/\"}}");
+                }
+            });
+            try {
+                for(boolean failFlag : new boolean[] {false, true}) {
+                    canceledCurrent.set(false);
+                    var jobRun = runPipeline(j, "timeout-job-" + failFlag,
+                        "node { timeout(time: 2, unit: 'SECONDS') { "
+                        + "ansibleTower(towerServer:'tower', jobTemplate:'1', templateType:'workflow', jobType:'run', "
+                        + "towerLogLevel:'false', throwExceptionWhenFail:" + failFlag + ") }; echo 'DOWNSTREAM_RAN' }");
+                    assertEquals(hudson.model.Result.ABORTED, jobRun.getResult(), "ansibleTower throwExceptionWhenFail=" + failFlag);
+                    assertFalse(JenkinsRule.getLog(jobRun).contains("DOWNSTREAM_RAN"));
+
+                    var syncRun = runPipeline(j, "timeout-sync-" + failFlag,
+                        "node { timeout(time: 2, unit: 'SECONDS') { "
+                        + "ansibleTowerProjectSync(towerServer:'tower', project:'12', throwExceptionWhenFail:" + failFlag + ") }; "
+                        + "echo 'DOWNSTREAM_RAN' }");
+                    assertEquals(hudson.model.Result.ABORTED, syncRun.getResult(), "projectSync throwExceptionWhenFail=" + failFlag);
+                    assertFalse(JenkinsRule.getLog(syncRun).contains("DOWNSTREAM_RAN"));
+
+                    var revRun = runPipeline(j, "timeout-rev-" + failFlag,
+                        "node { timeout(time: 2, unit: 'SECONDS') { "
+                        + "ansibleTowerProjectRevision(towerServer:'tower', project:'12', revision:'main', throwExceptionWhenFail:" + failFlag + ") }; "
+                        + "echo 'DOWNSTREAM_RAN' }");
+                    assertEquals(hudson.model.Result.ABORTED, revRun.getResult(), "projectRevision throwExceptionWhenFail=" + failFlag);
+                    assertFalse(JenkinsRule.getLog(revRun).contains("DOWNSTREAM_RAN"));
+                }
+                assertEquals(2, jobCancels.get());
+                assertEquals(2, syncCancels.get());
+            } finally {
+                releasePatch.countDown();
+            }
+        }
+    }
+
+    @Test void freestyleAbortPropagatesInterruptedExceptionAsAborted(JenkinsRule j) throws Exception {
+        try(var f = new AdaptiveExecutionTest.Fixture(j)) {
+            CountDownLatch polling = new CountDownLatch(1);
+            AtomicBoolean canceled = new AtomicBoolean();
+            f.server.createContext("/api/controller/v2/jobs/101/", e -> {
+                if(e.getRequestURI().getPath().endsWith("cancel/")) {
+                    if("GET".equals(e.getRequestMethod())) { respond(e, 200, "{\"can_cancel\":" + (!canceled.get()) + "}"); }
+                    else { canceled.set(true); respond(e, 202, "{}"); }
+                    return;
+                }
+                polling.countDown();
+                respond(e, 200, "{\"id\":101,\"status\":\"running\",\"finished\":null,\"failed\":false}");
+            });
+            var project = j.createFreeStyleProject("freestyle-abort");
+            project.getBuildersList().add(new org.jenkinsci.plugins.structs.describable.DescribableModel<>(AnsibleTower.class)
+                .instantiate(java.util.Map.of("towerServer", "tower", "jobTemplate", "1", "importTowerLogs", "false")));
+            var future = project.scheduleBuild2(0);
+            var build = future.waitForStart();
+            assertTrue(polling.await(10, TimeUnit.SECONDS));
+            build.getExecutor().interrupt();
+            var finished = future.get(20, TimeUnit.SECONDS);
+            assertEquals(hudson.model.Result.ABORTED, finished.getResult());
+            assertTrue(canceled.get());
+        }
+    }
+
+    private static org.jenkinsci.plugins.workflow.job.WorkflowRun runPipeline(
+            JenkinsRule j, String name, String script) throws Exception {
+        var pipeline = j.createProject(org.jenkinsci.plugins.workflow.job.WorkflowJob.class, name);
+        pipeline.setDefinition(new org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition(script, true));
+        return pipeline.scheduleBuild2(0).get(30, TimeUnit.SECONDS);
+    }
+
     private void checkCancellation(JenkinsRule j, boolean sync, boolean workflow, Phase phase) throws Exception {
         checkCancellation(j, sync, workflow, phase, 202, false);
     }

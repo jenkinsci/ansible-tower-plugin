@@ -174,10 +174,16 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
         @StepContextParameter
         private transient Computer computer;
 
-
+        private volatile transient Throwable stopCause;
 
         @Override
-        protected Properties run() throws AbortException {
+        public void stop(@NonNull Throwable cause) throws Exception {
+            this.stopCause = cause;
+            super.stop(cause);
+        }
+
+        @Override
+        protected Properties run() throws Exception {
             if ((computer == null) || (computer.getNode() == null)) {
                 throw new AbortException("The Ansible Tower Project Revision build step requires to be launched on a node");
             }
@@ -203,13 +209,10 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
                         envVars, ws, run, map, step.getHttpTimeouts()
                 );
             } catch(RuntimeException failure) {
-                throw new AbortException(TowerLogger.reportUnexpected(
-                    "Ansible Tower project revision operation", failure));
+                throw AnsibleTowerRunner.handleStepRuntimeFailure(
+                    "Ansible Tower project revision operation", failure, stopCause);
             }
-            if(!runResult && throwExceptionWhenFail) {
-                throw new AbortException(runner.getLastFailureMessage());
-            }
-            return map;
+            return AnsibleTowerRunner.completeStep(runResult, throwExceptionWhenFail, stopCause, runner, map);
         }
     }
 }

@@ -228,6 +228,9 @@ public class AnsibleTower extends Builder {
 				this.getInventory(), this.getCredential(), this.getScmBranch(), Boolean.TRUE.equals(this.verbose), this.getImportTowerLogs(), Boolean.TRUE.equals(this.getRemoveColor()),
 				envVars, templateType, importWorkflowChildLogs, build.getWorkspace(), build, new Properties(), false, this.getHttpTimeouts()
 		);
+		if(Thread.interrupted()) {
+			throw new InterruptedException(runner.getLastFailureMessage());
+		}
 		if(runResult) {
 			build.setResult(Result.SUCCESS);
 		} else {
