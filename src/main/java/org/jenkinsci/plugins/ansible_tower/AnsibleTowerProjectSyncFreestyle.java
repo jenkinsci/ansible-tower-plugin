@@ -124,6 +124,7 @@ public class AnsibleTowerProjectSyncFreestyle extends Builder {
 				Boolean.TRUE.equals(this.verbose), Boolean.TRUE.equals(this.importTowerLogs), Boolean.TRUE.equals(this.getRemoveColor()), envVars,
 				build.getWorkspace(), build, new Properties(), false, this.getHttpTimeouts()
 		);
+		if(Thread.interrupted()) { throw new InterruptedException("Ansible Tower project sync was interrupted"); }
 		if(runResult) {
 			build.setResult(Result.SUCCESS);
 		} else {

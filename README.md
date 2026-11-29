@@ -417,6 +417,9 @@ outcome remains unknown; the plugin does not adopt the latest job or change temp
 prompt policy. A transport failure alone does not trigger cancellation or relaunch.
 User interruption triggers best-effort cancellation of a known accepted execution,
 including when its identity was recovered while receiving the launch response.
+Pipeline timeouts and user aborts retain their interruption cause and `ABORTED`
+status, including with `throwExceptionWhenFail: false`; downstream steps do not
+continue after the interrupted step. This option only controls ordinary operation failures.
 
 HTTP connections are reused within a connector and closed at operation boundaries.
 In-flight requests and retry waits respond to interruption. Cancellation has a separate
