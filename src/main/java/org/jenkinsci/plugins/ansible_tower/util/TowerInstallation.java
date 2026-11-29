@@ -110,6 +110,12 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 this.enableDebugging, this.run, this.getTowerApiBasePath(), this.getTowerReadTimeoutSeconds());
     }
 
+    public TowerConnector getTowerConnector(TowerHttpTimeouts httpTimeouts) {
+        return getTowerConnectorStatic(towerURL, towerCredentialsId, towerTrustCert, enableDebugging,
+            run, getTowerApiBasePath(), (httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts)
+                .withReadTimeoutDefault(getTowerReadTimeoutSeconds()));
+    }
+
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
                                                          boolean enableDebugging, Run run) {
         return getTowerConnectorStatic(towerURL, towerCredentialsId, trustCert, enableDebugging, run, TowerConnector.API_BASE_PATH_LEGACY);
@@ -124,7 +130,13 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
                                                          boolean enableDebugging, Run run, String towerApiBasePath,
                                                          int towerReadTimeoutSeconds) {
-        TowerConnector.validateReadTimeoutSeconds(towerReadTimeoutSeconds);
+        return getTowerConnectorStatic(towerURL, towerCredentialsId, trustCert, enableDebugging, run,
+            towerApiBasePath, new TowerHttpTimeouts(null, null,
+                TowerConnector.validateReadTimeoutSeconds(towerReadTimeoutSeconds)));
+    }
+
+    public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
+            boolean enableDebugging, Run run, String towerApiBasePath, TowerHttpTimeouts httpTimeouts) {
         String username = null;
         String password = null;
         String oauth_token = null;
@@ -140,7 +152,7 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 oauth_token = secret.getSecret().getPlainText();
             }
         }
-        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, towerReadTimeoutSeconds);
+        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, httpTimeouts);
         return testConnector;
     }
     

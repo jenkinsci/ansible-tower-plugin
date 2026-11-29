@@ -15,4 +15,15 @@
     <f:entry field="verbose" title="Verbose" help="/plugin/ansible-tower/help-verbose.html">
         <f:checkbox />
     </f:entry>
+    <f:advanced>
+        <f:entry title="HTTP Connect Timeout (seconds)" field="connectTimeoutSeconds" help="/plugin/ansible-tower/help-http-timeouts.html">
+            <f:number min="1" max="2147483"/>
+        </f:entry>
+        <f:entry title="HTTP Connection Pool Timeout (seconds)" field="connectionPoolTimeoutSeconds" help="/plugin/ansible-tower/help-http-timeouts.html">
+            <f:number min="1" max="2147483"/>
+        </f:entry>
+        <f:entry title="HTTP Read Timeout (seconds)" field="readTimeoutSeconds" help="/plugin/ansible-tower/help-http-timeouts.html">
+            <f:number min="1" max="2147483"/>
+        </f:entry>
+    </f:advanced>
 </j:jelly>

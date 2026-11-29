@@ -81,6 +81,18 @@ public class AnsibleTowerRunner {
             boolean verbose, String importTowerLogs, boolean removeColor, EnvVars envVars, String templateType,
             boolean legacyImportWorkflowChildLogs, FilePath ws, Run<?, ?> run, Properties towerResults, boolean async
     ) {
+        return runJobTemplate(logger, towerServer, towerCredentialsId, jobTemplate, jobType, extraVars, limit,
+            jobTags, skipJobTags, inventory, credential, scmBranch, verbose, importTowerLogs, removeColor,
+            envVars, templateType, legacyImportWorkflowChildLogs, ws, run, towerResults, async, TowerHttpTimeouts.DEFAULTS);
+    }
+
+    public boolean runJobTemplate(
+            PrintStream logger, String towerServer, String towerCredentialsId, String jobTemplate, String jobType,
+            String extraVars, String limit, String jobTags, String skipJobTags, String inventory, String credential, String scmBranch,
+            boolean verbose, String importTowerLogs, boolean removeColor, EnvVars envVars, String templateType,
+            boolean legacyImportWorkflowChildLogs, FilePath ws, Run<?, ?> run, Properties towerResults, boolean async,
+            TowerHttpTimeouts httpTimeouts
+    ) {
         milestone(logger, "Starting job template operation: server=" + towerServer
             + ", template=" + jobTemplate + ", templateType=" + templateType);
         AnsibleTowerGlobalConfig myConfig = new AnsibleTowerGlobalConfig();
@@ -94,7 +106,7 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
+        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
         myTowerConnection.setConsole(logger);
         this.myJob = new TowerJob(myTowerConnection);
 
@@ -369,6 +381,13 @@ public class AnsibleTowerRunner {
     public boolean projectSync(PrintStream logger, String towerServer, String towerCredentialsId, String projectName,
                                boolean verbose, boolean importTowerLogs, boolean removeColor, EnvVars envVars,
                                FilePath ws, Run<?, ?> run, Properties towerResults, boolean async) {
+        return projectSync(logger, towerServer, towerCredentialsId, projectName, verbose, importTowerLogs,
+            removeColor, envVars, ws, run, towerResults, async, TowerHttpTimeouts.DEFAULTS);
+    }
+
+    public boolean projectSync(PrintStream logger, String towerServer, String towerCredentialsId, String projectName,
+                               boolean verbose, boolean importTowerLogs, boolean removeColor, EnvVars envVars,
+                               FilePath ws, Run<?, ?> run, Properties towerResults, boolean async, TowerHttpTimeouts httpTimeouts) {
 
         milestone(logger, "Starting project sync: server=" + towerServer + ", project=" + projectName);
         // Get our Tower connector
@@ -384,7 +403,7 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
+        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
         myTowerConnection.setConsole(logger);
 
         myTowerConnection.setRemoveColor(removeColor);
@@ -526,6 +545,15 @@ public class AnsibleTowerRunner {
                                    String projectName, String revision,
                                    boolean verbose,
                                    EnvVars envVars, FilePath ws, Run<?, ?> run, Properties towerResults) {
+        return projectRevision(logger, towerServer, towerCredentialsId, projectName, revision, verbose,
+            envVars, ws, run, towerResults, TowerHttpTimeouts.DEFAULTS);
+    }
+
+    public boolean projectRevision(PrintStream logger,
+                                   String towerServer, String towerCredentialsId,
+                                   String projectName, String revision,
+                                   boolean verbose,
+                                   EnvVars envVars, FilePath ws, Run<?, ?> run, Properties towerResults, TowerHttpTimeouts httpTimeouts) {
 
         milestone(logger, "Starting project revision: server=" + towerServer + ", project=" + projectName);
         // Get our Tower connector
@@ -541,7 +569,7 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector();
+        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
         myTowerConnection.setConsole(logger);
 
         // Expand all of the parameters

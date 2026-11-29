@@ -51,8 +51,8 @@ public class TowerConnector implements Serializable {
     public static final String API_BASE_PATH_LEGACY = "/api/v2";
     public static final String API_BASE_PATH_AAP_CONTROLLER = "/api/controller/v2";
     public static final String API_GATEWAY_TOKEN_ENDPOINT = "/api/gateway/v1/tokens/";
-    public static final int DEFAULT_READ_TIMEOUT_SECONDS = 30;
-    public static final int MAX_READ_TIMEOUT_SECONDS = Integer.MAX_VALUE / 1000;
+    public static final int DEFAULT_READ_TIMEOUT_SECONDS = TowerHttpTimeouts.DEFAULT_READ_SECONDS;
+    public static final int MAX_READ_TIMEOUT_SECONDS = TowerHttpTimeouts.MAX_SECONDS;
     private static final String ARTIFACTS = "artifacts";
     private static final int MAX_TRANSIENT_GATEWAY_RETRIES = 5;
     private static final long TRANSIENT_GATEWAY_RETRY_DELAY_MS = 10000L;
@@ -64,6 +64,8 @@ public class TowerConnector implements Serializable {
     private String url = null;
     private String apiBasePath = API_BASE_PATH_LEGACY;
     private int readTimeoutSeconds;
+    private int connectTimeoutSeconds;
+    private int connectionPoolTimeoutSeconds;
     private transient String username = null;
     private transient String password = null;
     private TowerVersion towerVersion = null;
@@ -89,7 +91,16 @@ public class TowerConnector implements Serializable {
     }
 
     public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts, Boolean debug, String apiBasePath, int readTimeoutSeconds) {
-        this.readTimeoutSeconds = validateReadTimeoutSeconds(readTimeoutSeconds);
+        this(url, username, password, oauthToken, trustAllCerts, debug, apiBasePath,
+            new TowerHttpTimeouts(null, null, validateReadTimeoutSeconds(readTimeoutSeconds)));
+    }
+
+    public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
+            Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts) {
+        TowerHttpTimeouts effective = httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts;
+        this.readTimeoutSeconds = effective.getReadTimeoutSeconds();
+        this.connectTimeoutSeconds = effective.getConnectTimeoutSeconds();
+        this.connectionPoolTimeoutSeconds = effective.getConnectionPoolTimeoutSeconds();
         this.url = normalizeBaseURL(url);
         this.apiBasePath = normalizeApiBasePath(apiBasePath);
         this.username = username;
@@ -147,8 +158,11 @@ public class TowerConnector implements Serializable {
 
     private DefaultHttpClient getHttpClient() throws AnsibleTowerException {
         HttpParams params = new BasicHttpParams();
-        // A connector serialized before this setting existed has a zero field value.
-        configureHttpTimeouts(params, readTimeoutSeconds == 0 ? DEFAULT_READ_TIMEOUT_SECONDS : readTimeoutSeconds);
+        // Newly added primitive fields are zero in connectors serialized by older releases.
+        configureHttpTimeouts(params, new TowerHttpTimeouts(
+            connectTimeoutSeconds == 0 ? null : connectTimeoutSeconds,
+            connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
+            readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
         return new DefaultHttpClient(params);
     }
 
@@ -157,9 +171,13 @@ public class TowerConnector implements Serializable {
     }
 
     static void configureHttpTimeouts(HttpParams params, int readTimeoutSeconds) {
-        HttpConnectionParams.setConnectionTimeout(params, 10000);
-        ConnManagerParams.setTimeout(params, 10000L);
-        HttpConnectionParams.setSoTimeout(params, validateReadTimeoutSeconds(readTimeoutSeconds) * 1000);
+        configureHttpTimeouts(params, new TowerHttpTimeouts(null, null, validateReadTimeoutSeconds(readTimeoutSeconds)));
+    }
+
+    static void configureHttpTimeouts(HttpParams params, TowerHttpTimeouts httpTimeouts) {
+        HttpConnectionParams.setConnectionTimeout(params, httpTimeouts.getConnectTimeoutSeconds() * 1000);
+        ConnManagerParams.setTimeout(params, httpTimeouts.getConnectionPoolTimeoutSeconds() * 1000L);
+        HttpConnectionParams.setSoTimeout(params, httpTimeouts.getReadTimeoutSeconds() * 1000);
     }
 
     static int validateReadTimeoutSeconds(int readTimeoutSeconds) {

@@ -27,14 +27,39 @@ import org.kohsuke.stapler.verb.POST;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Properties;
+import org.jenkinsci.plugins.ansible_tower.util.TowerHttpTimeouts;
 
 public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
+    private Integer connectTimeoutSeconds;
+    private Integer connectionPoolTimeoutSeconds;
+    private Integer readTimeoutSeconds;
+
     private String towerServer              = "";
     private String towerCredentialsId       = "";
     private String project                  = "";
     private String revision                 = "";
     private Boolean verbose                 = false;
     private Boolean throwExceptionWhenFail  = true;
+
+    public Integer getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectTimeoutSeconds(Object value) {
+        this.connectTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectTimeoutSeconds", value);
+    }
+    public Integer getConnectionPoolTimeoutSeconds() { return connectionPoolTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectionPoolTimeoutSeconds(Object value) {
+        this.connectionPoolTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectionPoolTimeoutSeconds", value);
+    }
+    public Integer getReadTimeoutSeconds() { return readTimeoutSeconds; }
+    @DataBoundSetter
+    public void setReadTimeoutSeconds(Object value) {
+        this.readTimeoutSeconds = TowerHttpTimeouts.validateSeconds("readTimeoutSeconds", value);
+    }
+
+    public TowerHttpTimeouts getHttpTimeouts() {
+        return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds, readTimeoutSeconds);
+    }
 
     @DataBoundConstructor
     public AnsibleTowerProjectRevisionStep(
@@ -168,7 +193,7 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
                         listener.getLogger(), step.getTowerServer(), step.getTowerCredentialsId(),
                         project, revision,
                         verbose,
-                        envVars, ws, run, map
+                        envVars, ws, run, map, step.getHttpTimeouts()
                 );
             } catch(RuntimeException failure) {
                 throw new AbortException(TowerLogger.reportUnexpected(
