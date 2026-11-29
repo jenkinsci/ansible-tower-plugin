@@ -299,6 +299,13 @@ For a controller that queues launch requests, a step can temporarily increase
 `readTimeoutSeconds` while controller capacity is tuned. Launch POSTs with an
 unknown outcome are never automatically retried.
 
+HTTP connections are reused within an operation and released when the operation
+or Test Connection finishes, including failures. The pool-acquisition timeout
+bounds a wait for a busy connector's connection; it does not limit the Jenkins
+build queue. Async handles reopen their transient HTTP client when used after
+launch and retain their operation's timeout values. Call `releaseToken()` when
+finished with an async handle to release its token and HTTP connections.
+
 ## Project operations
 
 ### Project sync
