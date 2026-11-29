@@ -29,6 +29,9 @@ import org.apache.commons.codec.binary.Base64;
 
 import org.apache.http.HttpResponse;
 import org.apache.http.entity.StringEntity;
+import org.apache.http.entity.ByteArrayEntity;
+import org.apache.http.HttpEntity;
+import org.apache.http.impl.conn.PoolingClientConnectionManager;
 import org.apache.http.impl.client.DefaultHttpClient;
 
 import org.apache.http.params.BasicHttpParams;
@@ -38,7 +41,7 @@ import org.apache.http.conn.params.ConnManagerParams;
 import org.apache.http.util.EntityUtils;
 import org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerItemDoesNotExist;
 
-public class TowerConnector implements Serializable {
+public class TowerConnector implements Serializable, AutoCloseable {
     private static final long serialVersionUID = 1L;
 
     // If adding a new method, make sure to update getMethodName()
@@ -64,6 +67,28 @@ public class TowerConnector implements Serializable {
     private String url = null;
     private String apiBasePath = API_BASE_PATH_LEGACY;
     private int readTimeoutSeconds;
+    private int connectTimeoutSeconds;
+    private int connectionPoolTimeoutSeconds;
+    private int requestTimeoutSeconds;
+    private transient TowerRequestBudget failedBudget;
+    private transient DefaultHttpClient httpClient;
+    private transient ThreadLocal<TowerRequestBudget> activeBudget;
+    private TowerOperationOutcome outcome = new TowerOperationOutcome();
+
+    public synchronized TowerOperationOutcome getOutcome() {
+        if(outcome == null) { outcome = new TowerOperationOutcome(); }
+        return outcome;
+    }
+
+    private synchronized ThreadLocal<TowerRequestBudget> budgetContext() {
+        if(activeBudget == null) { activeBudget = new ThreadLocal<>(); }
+        return activeBudget;
+    }
+
+    private int requestBudgetSeconds() {
+        return requestTimeoutSeconds == 0 ? Math.max(TowerHttpTimeouts.DEFAULT_REQUEST_SECONDS, readTimeoutSeconds) : requestTimeoutSeconds;
+    }
+
     private transient String username = null;
     private transient String password = null;
     private TowerVersion towerVersion = null;
@@ -89,7 +114,17 @@ public class TowerConnector implements Serializable {
     }
 
     public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts, Boolean debug, String apiBasePath, int readTimeoutSeconds) {
-        this.readTimeoutSeconds = validateReadTimeoutSeconds(readTimeoutSeconds);
+        this(url, username, password, oauthToken, trustAllCerts, debug, apiBasePath,
+            new TowerHttpTimeouts(null, null, validateReadTimeoutSeconds(readTimeoutSeconds)));
+    }
+
+    public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
+            Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts) {
+        TowerHttpTimeouts effective = httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts;
+        this.readTimeoutSeconds = effective.getReadTimeoutSeconds();
+        this.requestTimeoutSeconds = effective.getRequestTimeoutSeconds();
+        this.connectTimeoutSeconds = effective.getConnectTimeoutSeconds();
+        this.connectionPoolTimeoutSeconds = effective.getConnectionPoolTimeoutSeconds();
         this.url = normalizeBaseURL(url);
         this.apiBasePath = normalizeApiBasePath(apiBasePath);
         this.username = username;
@@ -101,6 +136,9 @@ public class TowerConnector implements Serializable {
             logger.info("Connected to Tower: version=" + this.towerVersion.getVersion());
         } catch(AnsibleTowerException ate) {
             logger.warning("Unable to determine Tower version: " + ate.getMessage());
+        } catch(RuntimeException invalidResponse) {
+            closeHttpClient();
+            throw invalidResponse;
         }
         logger.debug("Created Tower connector: url=" + url);
     }
@@ -145,21 +183,128 @@ public class TowerConnector implements Serializable {
         return apiBasePath;
     }
 
-    private DefaultHttpClient getHttpClient() throws AnsibleTowerException {
+    private synchronized DefaultHttpClient getHttpClient() throws AnsibleTowerException {
+        if(httpClient != null) { return httpClient; }
         HttpParams params = new BasicHttpParams();
-        // A connector serialized before this setting existed has a zero field value.
-        configureHttpTimeouts(params, readTimeoutSeconds == 0 ? DEFAULT_READ_TIMEOUT_SECONDS : readTimeoutSeconds);
-        return new DefaultHttpClient(params);
+        // Newly added primitive fields are zero in connectors serialized by older releases.
+        configureHttpTimeouts(params, new TowerHttpTimeouts(
+            connectTimeoutSeconds == 0 ? null : connectTimeoutSeconds,
+            connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
+            readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
+        httpClient = new DefaultHttpClient(new PoolingClientConnectionManager(), params);
+        org.apache.http.impl.client.DefaultHttpRequestRetryHandler legacyReads =
+            new org.apache.http.impl.client.DefaultHttpRequestRetryHandler();
+        httpClient.setHttpRequestRetryHandler((failure, attempt, context) -> {
+            Object value = context.getAttribute(org.apache.http.protocol.HttpCoreContext.HTTP_REQUEST);
+            if(value instanceof org.apache.http.HttpRequest) {
+                org.apache.http.HttpRequest request = (org.apache.http.HttpRequest) value;
+                String method = request.getRequestLine().getMethod();
+                if("HEAD".equalsIgnoreCase(method) || "GET".equalsIgnoreCase(method)
+                        && !managedRead(GET, request.getRequestLine().getUri())) {
+                    return legacyReads.retryRequest(failure, attempt, context);
+                }
+            }
+            return false;
+        });
+        return httpClient;
     }
+
+    private HttpResponse executeRequest(HttpUriRequest request) throws IOException, AnsibleTowerException {
+        TowerRequestBudget budget = budgetContext().get();
+        boolean ownsBudget = budget == null;
+        if(ownsBudget) { budget = newRequestBudget(); budgetContext().set(budget); }
+        long remaining = budget.remainingMillis();
+        if(remaining == 0 || Thread.currentThread().isInterrupted()) {
+            if(ownsBudget) { budgetContext().remove(); }
+            throw new java.io.InterruptedIOException("Tower HTTP request deadline reached or operation interrupted");
+        }
+        HttpParams params = request.getParams();
+        org.apache.http.client.params.HttpClientParams.setRedirecting(params, false);
+        HttpConnectionParams.setConnectionTimeout(params, budget.timeoutMillis(connectTimeoutSeconds == 0 ? 10 : connectTimeoutSeconds));
+        HttpConnectionParams.setSoTimeout(params, budget.timeoutMillis(readTimeoutSeconds == 0 ? 30 : readTimeoutSeconds));
+        ConnManagerParams.setTimeout(params, Math.min((connectionPoolTimeoutSeconds == 0 ? 10 : connectionPoolTimeoutSeconds) * 1000L, remaining));
+        TowerRequestBudget requestBudget = budget;
+        java.util.concurrent.ScheduledFuture<?> expiry = jenkins.util.Timer.get().schedule(
+            () -> { requestBudget.expire(); request.abort(); }, remaining, java.util.concurrent.TimeUnit.MILLISECONDS);
+        Thread caller = Thread.currentThread();
+        java.util.concurrent.ScheduledFuture<?> cancellation = jenkins.util.Timer.get().scheduleAtFixedRate(
+            () -> { if(caller.isInterrupted()) { request.abort(); } }, 100, 100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        HttpResponse response = null;
+        try {
+            response = getHttpClient().execute(request);
+            HttpEntity entity = response.getEntity();
+            if(entity != null) {
+                ByteArrayEntity body = new ByteArrayEntity(EntityUtils.toByteArray(entity));
+                body.setContentType(entity.getContentType());
+                body.setContentEncoding(entity.getContentEncoding());
+                response.setEntity(body);
+            }
+            return response;
+        } catch(IOException failure) {
+            request.abort();
+            if(response != null && (response.getStatusLine().getStatusCode() == 201
+                    || response.getStatusLine().getStatusCode() == 202)
+                    && response.getFirstHeader("Location") != null) {
+                response.setEntity(new ByteArrayEntity(new byte[0]));
+                logger.consoleWarning("Accepted response body is unavailable; retaining the resource in Location");
+                return response;
+            }
+            recordUnconfirmedMutation(request, response);
+            if(budget.remainingMillis() == 0 && !Thread.currentThread().isInterrupted()) {
+                SocketTimeoutException expired = new SocketTimeoutException("Tower HTTP request timed out at its deadline");
+                expired.initCause(failure);
+                throw expired;
+            }
+            throw failure;
+        } catch(RuntimeException failure) {
+            request.abort();
+            recordUnconfirmedMutation(request, response);
+            throw failure;
+        } finally {
+            cancellation.cancel(false);
+            expiry.cancel(false);
+            if(ownsBudget) { budgetContext().remove(); }
+        }
+    }
+
+    private void recordUnconfirmedMutation(HttpUriRequest request, HttpResponse response) {
+        String method = request.getMethod();
+        String endpoint = request.getURI().getPath();
+        if(!("PATCH".equals(method) || "POST".equals(method) && isOutcomeUncertainEndpoint(endpoint))) { return; }
+        int status = response == null ? 0 : response.getStatusLine().getStatusCode();
+        // A received rejection is different from a missing response or unreadable
+        // accepted response. Retry eligibility cannot establish mutation certainty.
+        if(status >= 400 && status < 500) { return; }
+        getOutcome().failure(Thread.currentThread().isInterrupted() ? TowerOperationOutcome.Error.INTERRUPTED
+            : TowerOperationOutcome.Error.TRANSPORT, true);
+        if("POST".equals(method)) {
+            logger.consoleWarning(unknownOutcomeMessage(endpoint, response == null ? "Jenkins did not receive a response"
+                : "Jenkins could not read the HTTP " + status + " response body"));
+        }
+    }
+
+    private synchronized void closeHttpClient() {
+        if(httpClient != null) {
+            httpClient.getConnectionManager().shutdown();
+            httpClient = null;
+        }
+    }
+
+    @Override
+    public void close() { releaseToken(); }
 
     static void configureHttpTimeouts(HttpParams params) {
         configureHttpTimeouts(params, DEFAULT_READ_TIMEOUT_SECONDS);
     }
 
     static void configureHttpTimeouts(HttpParams params, int readTimeoutSeconds) {
-        HttpConnectionParams.setConnectionTimeout(params, 10000);
-        ConnManagerParams.setTimeout(params, 10000L);
-        HttpConnectionParams.setSoTimeout(params, validateReadTimeoutSeconds(readTimeoutSeconds) * 1000);
+        configureHttpTimeouts(params, new TowerHttpTimeouts(null, null, validateReadTimeoutSeconds(readTimeoutSeconds)));
+    }
+
+    static void configureHttpTimeouts(HttpParams params, TowerHttpTimeouts httpTimeouts) {
+        HttpConnectionParams.setConnectionTimeout(params, httpTimeouts.getConnectTimeoutSeconds() * 1000);
+        ConnManagerParams.setTimeout(params, httpTimeouts.getConnectionPoolTimeoutSeconds() * 1000L);
+        HttpConnectionParams.setSoTimeout(params, httpTimeouts.getReadTimeoutSeconds() * 1000);
     }
 
     static int validateReadTimeoutSeconds(int readTimeoutSeconds) {
@@ -246,7 +391,77 @@ public class TowerConnector implements Serializable {
         return makeRequest(requestType, endpoint, body, false);
     }
 
-    public HttpResponse makeRequest(int requestType, String endpoint, JSONObject body, boolean noAuth) throws AnsibleTowerException, AnsibleTowerItemDoesNotExist {
+    TowerRequestBudget newRequestBudget() { return new TowerRequestBudget(requestBudgetSeconds()); }
+
+    void waitBeforeRetry(long milliseconds) throws InterruptedException { Thread.sleep(milliseconds); }
+
+    private boolean managedRead(int method, String endpoint) {
+        return method == GET && !endpoint.contains("/job_events/") && !endpoint.contains("/events/")
+            && !endpoint.contains("/workflow_nodes/") && !endpoint.contains("/stdout/");
+    }
+
+    public HttpResponse makeRequest(int requestType, String endpoint, JSONObject body, boolean noAuth)
+            throws AnsibleTowerException {
+        ThreadLocal<TowerRequestBudget> context = budgetContext();
+        boolean owner = context.get() == null;
+        if(owner) { failedBudget = null; context.set(newRequestBudget()); }
+        TowerRequestBudget budget = context.get();
+        int attempt = 0;
+        try {
+            while(true) {
+                if(Thread.currentThread().isInterrupted() || budget.remainingMillis() == 0) {
+                    throw new AnsibleTowerTransientException("Tower HTTP request deadline reached or operation interrupted",
+                        new java.io.InterruptedIOException());
+                }
+                long serverDelay = 0;
+                AnsibleTowerTransientException failed;
+                try {
+                    HttpResponse response = makeRequestAttempt(requestType, endpoint, body, noAuth);
+                    int status = response.getStatusLine().getStatusCode();
+                    if(!managedRead(requestType, endpoint) || !(isTransientGatewayStatus(status) || status == 429)) {
+                        if(status >= 400) {
+                            getOutcome().failure(TowerOperationOutcome.Error.HTTP,
+                                status >= 500 && (requestType == PATCH || requestType == POST && isOutcomeUncertainEndpoint(endpoint)));
+                        }
+                        if(attempt > 0) { logger.info("Tower read recovered after " + attempt + " transient failure(s)"); }
+                        return response;
+                    }
+                    org.apache.http.Header retryAfter = response.getFirstHeader("Retry-After");
+                    serverDelay = TowerRequestBudget.retryAfterMillis(retryAfter == null ? null : retryAfter.getValue(), System.currentTimeMillis());
+                    EntityUtils.consumeQuietly(response.getEntity());
+                    failed = new AnsibleTowerTransientException("Tower read returned HTTP " + status, status);
+                } catch(AnsibleTowerTransientException failure) { failed = failure; }
+                if(!managedRead(requestType, endpoint) || Thread.currentThread().isInterrupted()) { throw failed; }
+                long delay = Math.max(budget.nextDelayMillis(), serverDelay);
+                if(delay >= budget.remainingMillis()) { throw failed; }
+                logger.consoleWarning("Tower read is temporarily unavailable: attempt=" + (++attempt)
+                    + ", retryDelayMs=" + delay + ", remainingMs=" + budget.remainingMillis());
+                try { waitBeforeRetry(delay); }
+                catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AnsibleTowerException("Tower operation interrupted", interrupted);
+                }
+            }
+        } catch(AnsibleTowerException failure) {
+            failedBudget = budget;
+            TowerOperationOutcome.Error error;
+            if(Thread.currentThread().isInterrupted()) { error = TowerOperationOutcome.Error.INTERRUPTED; }
+            else if(failure instanceof AnsibleTowerTransientException) {
+                error = ((AnsibleTowerTransientException) failure).getStatusCode() > 0
+                    ? TowerOperationOutcome.Error.HTTP : TowerOperationOutcome.Error.TRANSPORT;
+            } else if(failure.getCause() instanceof IOException) {
+                error = TowerOperationOutcome.Error.TRANSPORT;
+            } else {
+                String message = failure.getMessage() == null ? "" : failure.getMessage();
+                error = message.contains("invalid") || message.contains("forbidden") || message.contains("authenticate")
+                    ? TowerOperationOutcome.Error.AUTH : TowerOperationOutcome.Error.HTTP;
+            }
+            getOutcome().failure(error, false);
+            throw failure;
+        } finally { if(owner) { context.remove(); } }
+    }
+
+    private HttpResponse makeRequestAttempt(int requestType, String endpoint, JSONObject body, boolean noAuth) throws AnsibleTowerException, AnsibleTowerItemDoesNotExist {
         // Parse the URL
         URI myURI;
         try {
@@ -358,27 +573,23 @@ public class TowerConnector implements Serializable {
             request.setHeader(HttpHeaders.AUTHORIZATION, this.authorizationHeader);
         }
 
-        DefaultHttpClient httpClient = getHttpClient();
-        HttpResponse response;
+                HttpResponse response;
         long requestStarted = System.nanoTime();
         try {
-            response = httpClient.execute(request);
+            response = executeRequest(request);
         } catch(Exception e) {
             long durationMs = (System.nanoTime() - requestStarted) / 1_000_000L;
             String failure = "HTTP request failed: method=" + getMethodName(requestType)
                 + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
                 + ", exception=" + e.getClass().getSimpleName() + ", durationMs=" + durationMs;
-            logger.consoleError(failure);
-            if(requestType == POST && isOutcomeUncertainEndpoint(endpoint)) {
-                logger.consoleWarning(unknownOutcomeMessage(endpoint,
-                    "Jenkins did not receive a response"));
-            }
-            if(isTransientTransportFailure(e)) {
+            logger.consoleWarning(failure);
+            if(!Thread.currentThread().isInterrupted() && (isTransientTransportFailure(e)
+                    || budgetContext().get() != null && budgetContext().get().remainingMillis() == 0)) {
                 throw new AnsibleTowerTransientException("Transient Tower transport failure: method="
                     + getMethodName(requestType) + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
                     + ", cause=" + e.getClass().getSimpleName(), e);
             }
-            throw new AnsibleTowerException("Unable to make tower request: "+ e.getMessage());
+            throw new AnsibleTowerException("Unable to make tower request: "+ e.getMessage(), e);
         }
 
         int statusCode = response.getStatusLine().getStatusCode();
@@ -388,7 +599,8 @@ public class TowerConnector implements Serializable {
             + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
             + ", httpStatus=" + statusCode + ", durationMs=" + durationMs;
         if(statusCode >= 400) {
-            logger.consoleError(responseMetadata);
+            if(managedRead(requestType, endpoint) && (isTransientGatewayStatus(statusCode) || statusCode == 429)) { logger.consoleWarning(responseMetadata); }
+            else { logger.consoleError(responseMetadata); }
             if(requestType == POST && isOutcomeUncertainEndpoint(endpoint) && isTransientGatewayStatus(statusCode)) {
                 logger.consoleWarning(unknownOutcomeMessage(endpoint,
                     "Jenkins received HTTP " + statusCode));
@@ -437,7 +649,7 @@ public class TowerConnector implements Serializable {
         while(current != null) {
             if(current instanceof SocketTimeoutException || current instanceof ConnectException
                     || current instanceof SocketException
-                    || current instanceof java.io.InterruptedIOException
+                    || current instanceof org.apache.http.ConnectionClosedException
                     || "NoHttpResponseException".equals(current.getClass().getSimpleName())
                     || "ConnectionPoolTimeoutException".equals(current.getClass().getSimpleName())
                     || "HttpHostConnectException".equals(current.getClass().getSimpleName())) {
@@ -460,10 +672,9 @@ public class TowerConnector implements Serializable {
 
         logger.debug("Checking if Tower can: "+ myURI.toString());
 
-        DefaultHttpClient httpClient = getHttpClient();
-        HttpResponse response;
+                HttpResponse response;
         try {
-            response = httpClient.execute(new HttpHead(myURI));
+            response = executeRequest(new HttpHead(myURI));
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make Tower HEAD request for "+ end_point +": "+ e.getMessage());
         }
@@ -826,6 +1037,10 @@ public class TowerConnector implements Serializable {
 
 
     public long submitTemplate(long jobTemplate, String extraVars, String limit, String jobTags, String skipJobTags, String jobType, String inventory, String credential, String scmBranch, String templateType) throws AnsibleTowerException {
+        return launchTemplate(jobTemplate, extraVars, limit, jobTags, skipJobTags, jobType, inventory, credential, scmBranch, templateType).getJobID();
+    }
+
+    public TowerJob launchTemplate(long jobTemplate, String extraVars, String limit, String jobTags, String skipJobTags, String jobType, String inventory, String credential, String scmBranch, String templateType) throws AnsibleTowerException {
         checkTemplateType(templateType);
 
         String apiEndPoint = "/job_templates/";
@@ -871,20 +1086,18 @@ public class TowerConnector implements Serializable {
         HttpResponse response = makeRequest(POST, apiEndPoint + jobTemplate + "/launch/", postBody);
 
         if(response.getStatusLine().getStatusCode() == 201) {
-            JSONObject responseObject;
-            String json;
-            try {
-                json = EntityUtils.toString(response.getEntity());
-                responseObject = JSONObject.fromObject(json);
-            } catch (IOException ioe) {
-                throw new AnsibleTowerException("Unable to read response and convert it into json: " + ioe.getMessage());
-            }
-
-            if (responseObject.containsKey("id")) {
-                return responseObject.getLong("id");
-            }
-            logger.severe("Tower launch response did not contain a job ID");
-            throw new AnsibleTowerException("Did not get an ID from the Tower launch response");
+            JSONObject created = readCreatedResource(response, templateType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)
+                ? new String[] {"workflow_jobs"} : new String[] {"jobs", "workflow_jobs"});
+            TowerJob job = new TowerJob(this);
+            job.setJobId(created.getLong("id"));
+            String resource = created.optString("url", "");
+            boolean workflow = "workflow_job".equals(created.optString("type", ""))
+                || created.containsKey("workflow_job") || resource.contains("/workflow_jobs/");
+            job.setTemplateType(workflow ? WORKFLOW_TEMPLATE_TYPE
+                : "job".equals(created.optString("type", "")) || resource.contains("/jobs/") ? JOB_TEMPLATE_TYPE : templateType);
+            getOutcome().accepted(job.getJobID(), job.getTemplateType());
+            getOutcome().setResourceUrl(getJobURL(job.getJobID(), job.getTemplateType()));
+            return job;
         } else if(response.getStatusLine().getStatusCode() == 400) {
             String json = null;
             JSONObject responseObject = null;
@@ -915,6 +1128,55 @@ public class TowerConnector implements Serializable {
         }
     }
 
+    JSONObject readCreatedResource(HttpResponse response, String... allowedResources) throws AnsibleTowerException {
+        try {
+            JSONObject created = JSONObject.fromObject(EntityUtils.toString(response.getEntity()));
+            if(created.containsKey("id") && created.getLong("id") > 0) { return created; }
+        } catch(IOException | RuntimeException unreadable) {
+            logger.consoleWarning("Accepted response did not provide a usable execution ID");
+        }
+        org.apache.http.Header location = response.getFirstHeader("Location");
+        if(location != null) {
+            try {
+                URI origin = URI.create(url);
+                URI resource = origin.resolve(location.getValue());
+                if(!Objects.equals(origin.getScheme(), resource.getScheme())
+                        || !Objects.equals(origin.getHost(), resource.getHost())
+                        || effectivePort(origin) != effectivePort(resource) || resource.getUserInfo() != null
+                        || resource.getQuery() != null || resource.getFragment() != null) {
+                    throw new IllegalArgumentException("Location does not identify this controller");
+                }
+                java.util.regex.Matcher match = java.util.regex.Pattern.compile(
+                    "/api/(?:controller/)?v2/(jobs|workflow_jobs|project_updates)/([1-9][0-9]*)/").matcher(resource.getPath());
+                if(!match.matches()) { throw new IllegalArgumentException("Unexpected Location resource"); }
+                String type = match.group(1);
+                if(!Arrays.asList(allowedResources).contains(type)) { throw new IllegalArgumentException("Location resource type does not match operation"); }
+                long id = Long.parseLong(match.group(2));
+                getOutcome().accepted(id, type.equals("project_updates") ? "project_sync"
+                    : type.equals("workflow_jobs") ? WORKFLOW_TEMPLATE_TYPE : JOB_TEMPLATE_TYPE);
+                getOutcome().setResourceUrl(type.equals("project_updates") ? getProjectSyncURL(id)
+                    : getJobURL(id, type.equals("workflow_jobs") ? WORKFLOW_TEMPLATE_TYPE : JOB_TEMPLATE_TYPE));
+                String endpoint = "/" + type + "/" + id + "/";
+                // Retain a usable handle before any further I/O can fail or be
+                // interrupted. Monitoring/metadata reads follow handle creation.
+                JSONObject identity = new JSONObject(); identity.put("id", id);
+                identity.put("url", buildEndpoint(endpoint));
+                identity.put("type", type.equals("workflow_jobs") ? "workflow_job" : type.equals("jobs") ? "job" : "project_update");
+                return identity;
+            } catch(IllegalArgumentException failure) {
+                logger.consoleWarning("Accepted response Location could not be used safely");
+            }
+        }
+        getOutcome().failure(Thread.currentThread().isInterrupted() ? TowerOperationOutcome.Error.INTERRUPTED
+            : TowerOperationOutcome.Error.INTEGRATION, true);
+        logger.consoleWarning("Tower execution outcome is unknown; no confirmed execution ID was received. Automatic retry was not performed.");
+        throw new AnsibleTowerException("Unable to confirm accepted Tower execution identity");
+    }
+
+    private static int effectivePort(URI uri) {
+        return uri.getPort() >= 0 ? uri.getPort() : "https".equals(uri.getScheme()) ? 443 : 80;
+    }
+
     public void checkTemplateType(String templateType) throws AnsibleTowerException {
         if(templateType.equalsIgnoreCase(JOB_TEMPLATE_TYPE)) { return; }
         if(templateType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)) { return; }
@@ -922,28 +1184,7 @@ public class TowerConnector implements Serializable {
     }
 
     public boolean isJobCompleted(long jobID, String templateType) throws AnsibleTowerException {
-        int retryCount = 0;
-        while(true) {
-            try {
-                return pollJobStatusOnce(jobID, templateType).isCompleted();
-            } catch(AnsibleTowerTransientException transientFailure) {
-                if(retryCount >= MAX_TRANSIENT_GATEWAY_RETRIES) {
-                    logger.severe("job_status_poll exhausted: jobId=" + jobID
-                        + ", templateType=" + templateType + ", attempts=" + (retryCount + 1));
-                    throw transientFailure;
-                }
-                retryCount++;
-                logger.warning(buildRetryLogMessage("job_status_poll", jobID, templateType,
-                    buildEndpoint(statusEndpoint(jobID, templateType)), transientFailure.getStatusCode(),
-                    retryCount, MAX_TRANSIENT_GATEWAY_RETRIES, TRANSIENT_GATEWAY_RETRY_DELAY_MS));
-                try {
-                    Thread.sleep(TRANSIENT_GATEWAY_RETRY_DELAY_MS);
-                } catch(InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new AnsibleTowerException("Interrupted while retrying job status request", interrupted);
-                }
-            }
-        }
+        return pollJobStatusOnce(jobID, templateType).isCompleted();
     }
 
     TowerJobStatus pollJobStatusOnce(long jobID, String templateType) throws AnsibleTowerException {
@@ -964,7 +1205,8 @@ public class TowerConnector implements Serializable {
             if (responseObject.containsKey("finished")) {
                 String finished = responseObject.getString("finished");
                 if(finished == null || finished.equalsIgnoreCase("null")) {
-                    return new TowerJobStatus(false, false);
+                    getOutcome().observed(responseObject.optString("status", ""), false);
+                return new TowerJobStatus(false, false);
                 } else {
                     Map<String, String> statusArtifacts = new HashMap<String, String>();
                     // Since we were finished we will now also check for stats
@@ -991,6 +1233,7 @@ public class TowerConnector implements Serializable {
                     }
                     boolean failed = responseObject.getBoolean("failed");
                     completedJobFailures.put(jobID, failed);
+                    getOutcome().observed(responseObject.optString("status", ""), true);
                     return new TowerJobStatus(true, failed, statusArtifacts);
                 }
             }
@@ -1037,6 +1280,30 @@ public class TowerConnector implements Serializable {
     }
 
     public void cancelJob(long jobID, String templateType) throws AnsibleTowerException {
+        ThreadLocal<TowerRequestBudget> context = budgetContext();
+        TowerRequestBudget previous = context.get();
+        context.set(previous == null ? new TowerRequestBudget(Math.min(10, requestBudgetSeconds()))
+            : previous.limitToMillis(10000));
+        try { cancelJobWithinBudget(jobID, templateType); }
+        finally {
+            try { releaseToken(); }
+            finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        }
+    }
+
+    HttpResponse cancelExecution(String endpoint) throws AnsibleTowerException {
+        ThreadLocal<TowerRequestBudget> context = budgetContext();
+        TowerRequestBudget previous = context.get();
+        context.set(previous == null ? new TowerRequestBudget(Math.min(10, requestBudgetSeconds()))
+            : previous.limitToMillis(10000));
+        try { return makeRequest(POST, endpoint); }
+        finally {
+            try { releaseToken(); }
+            finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        }
+    }
+
+    private void cancelJobWithinBudget(long jobID, String templateType) throws AnsibleTowerException {
         checkTemplateType(templateType);
 
         String apiEndpoint = "/jobs/"+ jobID +"/";
@@ -1089,9 +1356,10 @@ public class TowerConnector implements Serializable {
             }
             counter--;
             try {
-                Thread.sleep(1000);
+                Thread.sleep(Math.min(1000L, budgetContext().get().remainingMillis()));
             } catch(InterruptedException ie) {
-                throw new AnsibleTowerException("Interrupted while attempting to cancel job");
+                Thread.currentThread().interrupt();
+                throw new AnsibleTowerException("Interrupted while attempting to cancel job", ie);
             }
         }
 
@@ -1434,11 +1702,10 @@ public class TowerConnector implements Serializable {
 
         oauthTokenRequest.setHeader("Content-Type", "application/json");
 
-        DefaultHttpClient httpClient = getHttpClient();
-        HttpResponse response;
+                HttpResponse response;
         try {
             logger.debug("Calling for oauth token at "+ tokenURI);
-            response = httpClient.execute(oauthTokenRequest);
+            response = executeRequest(oauthTokenRequest);
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make request for an oauth token: "+ e.getMessage());
         }
@@ -1488,11 +1755,10 @@ public class TowerConnector implements Serializable {
 
         tokenRequest.setHeader("Content-Type", "application/json");
 
-        DefaultHttpClient httpClient = getHttpClient();
-        HttpResponse response;
+                HttpResponse response;
         try {
             logger.debug("Calling for token at "+ tokenURI);
-            response = httpClient.execute(tokenRequest);
+            response = executeRequest(tokenRequest);
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make request for an authtoken: "+ e.getMessage());
         }
@@ -1523,7 +1789,16 @@ public class TowerConnector implements Serializable {
     }
 
     public void releaseToken() {
-        if(this.oAuthTokenID != null) {
+        ThreadLocal<TowerRequestBudget> context = budgetContext();
+        TowerRequestBudget previous = context.get();
+        if(previous == null && failedBudget != null) { context.set(failedBudget); }
+        try {
+            if(this.oAuthTokenID == null) { return; }
+            TowerRequestBudget cleanupBudget = context.get();
+            if(Thread.currentThread().isInterrupted() || cleanupBudget != null && cleanupBudget.remainingMillis() == 0) {
+                logger.warning("HTTP deadline exhausted or operation interrupted; skipping remote token cleanup and closing transport");
+                return;
+            }
             logger.debug("Deleting OAuth token");
             try {
                 String tokenEndpoint = this.oAuthTokenBaseEndpoint;
@@ -1534,24 +1809,28 @@ public class TowerConnector implements Serializable {
                 HttpDelete tokenRequest = new HttpDelete(tokenURI);
                 tokenRequest.setHeader(HttpHeaders.AUTHORIZATION, this.getBasicAuthString());
 
-                DefaultHttpClient httpClient = getHttpClient();
                 logger.debug("Calling OAuth token delete: endpoint=" + tokenEndpoint);
-                HttpResponse response = httpClient.execute(tokenRequest);
+                HttpResponse response = executeRequest(tokenRequest);
                 if(response.getStatusLine().getStatusCode() == 400) {
                     logger.warning("Unable to delete OAuth token: invalid authorization");
                 } else if(response.getStatusLine().getStatusCode() != 204) {
                     logger.warning("Unable to delete OAuth token: httpStatus="
                         + response.getStatusLine().getStatusCode());
-                }
-                logger.debug("oAuth Token deleted");
-
-                this.oAuthTokenID = null;
-                this.oAuthTokenBaseEndpoint = null;
-                this.authorizationHeader = null;
+                } else { logger.debug("OAuth token deleted"); }
             } catch(Exception e) {
                 logger.warning("Failed to delete OAuth token: " + e.getMessage());
             }
 
+        } finally {
+            // Cleanup is best effort once per owned token; closing again must not
+            // restart a failed DELETE with a fresh request deadline.
+            if(this.oAuthTokenID != null) {
+                this.oAuthTokenID = null;
+                this.oAuthTokenBaseEndpoint = null;
+                this.authorizationHeader = null;
+            }
+            if(previous == null) { context.remove(); } else { context.set(previous); }
+            closeHttpClient();
         }
     }
 

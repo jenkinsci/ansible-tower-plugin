@@ -66,7 +66,7 @@ class TowerConnectorTest {
         try {
             TowerConnector connector = new TowerConnector(
                 "http://127.0.0.1:" + server.getAddress().getPort(), "user", "password",
-                null, false, false, TowerConnector.API_BASE_PATH_AAP_CONTROLLER, 1);
+                null, false, false, TowerConnector.API_BASE_PATH_AAP_CONTROLLER, new TowerHttpTimeouts(null,null,1,1));
             MatcherAssert.assertThat(pingCalls.get(), CoreMatchers.is(1));
             // Constructor ping failures are intentionally tolerated. No version means the first ping timed out.
             java.lang.reflect.Field version = TowerConnector.class.getDeclaredField("towerVersion");
@@ -95,7 +95,7 @@ class TowerConnectorTest {
         try {
             TowerConnector connector = new TowerConnector(
                 "http://127.0.0.1:" + server.getAddress().getPort(), null, null,
-                "test-token", false, false, TowerConnector.API_BASE_PATH_LEGACY, 1);
+                "test-token", false, false, TowerConnector.API_BASE_PATH_LEGACY, new TowerHttpTimeouts(null,null,1,1));
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             connector.setConsole(new PrintStream(output, true, StandardCharsets.UTF_8));
             org.junit.jupiter.api.Assertions.assertThrows(AnsibleTowerException.class,
@@ -198,11 +198,11 @@ class TowerConnectorTest {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             TowerConnector connector = new TowerConnector(
                 "http://127.0.0.1:" + server.getAddress().getPort(), null, null,
-                "test-token", false, false);
+                "test-token", false, false, "/api/v2", new TowerHttpTimeouts(null,null,null,1));
             connector.setConsole(new PrintStream(output, true, StandardCharsets.UTF_8));
 
-            connector.makeRequest(TowerConnector.GET,
-                "/job_templates/?name=private-template", null, false);
+            org.junit.jupiter.api.Assertions.assertThrows(AnsibleTowerException.class, () ->
+                connector.makeRequest(TowerConnector.GET, "/job_templates/?name=private-template", null, false));
 
             String console = output.toString(StandardCharsets.UTF_8);
             MatcherAssert.assertThat(console, CoreMatchers.containsString("method=GET"));
@@ -235,7 +235,7 @@ class TowerConnectorTest {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 TowerConnector connector = new TowerConnector(
                     "http://127.0.0.1:" + server.getAddress().getPort(), null, null,
-                    "test-token", false, false);
+                    "test-token", false, false, "/api/v2", new TowerHttpTimeouts(null,null,null,1));
                 connector.setConsole(new PrintStream(output, true, StandardCharsets.UTF_8));
 
                 AnsibleTowerException failure = org.junit.jupiter.api.Assertions.assertThrows(

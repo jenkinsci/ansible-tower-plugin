@@ -24,6 +24,7 @@ public class TowerJob  implements Serializable {
     }
     public void setJobId(long jobId) { this.jobId = jobId; }
     public long getJobID() { return this.jobId; }
+    public String getTemplateType() { return this.templateType; }
 
     @SuppressWarnings("unused")
     public boolean isComplete() throws AnsibleTowerException {
@@ -61,7 +62,6 @@ public class TowerJob  implements Serializable {
     public void cancelJob() throws AnsibleTowerException {
         if(this.jobId == -1L) { throw new AnsibleTowerException("Job ID was not set"); }
         this.connection.cancelJob(this.jobId, this.templateType);
-        this.connection.releaseToken();
     }
 
     public void releaseToken() throws AnsibleTowerException {

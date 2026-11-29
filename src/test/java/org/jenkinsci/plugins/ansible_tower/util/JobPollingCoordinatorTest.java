@@ -75,28 +75,27 @@ class JobPollingCoordinatorTest {
     }
 
     @Test
-    void statusFailsAfterInitialRequestAndFiveRetries() {
+    void exhaustedTransportBudgetIsNotRetriedByTheCoordinator() {
         FakeOperations operations = new FakeOperations(new ArrayList<TowerJobStatus>(), 0);
         operations.statusFailures = Integer.MAX_VALUE;
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         JobPollingCoordinator coordinator = coordinator(operations, "false", output);
 
         assertThrows(AnsibleTowerTransientException.class, coordinator::waitForCompletion);
-        assertThat(operations.statusCalls, is(6));
-        assertThat(output.toString(), containsString("exhausted retries after 6 attempts"));
+        assertThat(operations.statusCalls, is(1));
+        assertThat(output.toString(), containsString("HTTP recovery could not confirm job status"));
     }
 
     @Test
-    void transientStatusRecoveryContinuesPolling() throws Exception {
-        FakeOperations operations = new FakeOperations(Arrays.asList(completed(false)), 0);
-        operations.statusFailures = 2;
+    void validStatusContinuesPollingWithoutConsumingARecoveryBudget() throws Exception {
+        FakeOperations operations = new FakeOperations(Arrays.asList(running(), running(), completed(false)), 0);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         JobPollingCoordinator.Result result = coordinator(operations, "false", output).waitForCompletion();
 
         assertThat(result.isSuccessful(), is(true));
         assertThat(operations.statusCalls, is(3));
-        assertThat(output.toString(), containsString("recovered after 2 transient failure(s)"));
+
     }
 
     @Test
@@ -114,31 +113,22 @@ class JobPollingCoordinatorTest {
     }
 
     @Test
-    void statusBackoffStartsAfterEachSlowFailureAndResetsAfterRecovery() throws Exception {
+    void slowExhaustedTransportDoesNotReceiveANewDeadlineFromTheCoordinator() {
         FakeClock clock = new FakeClock();
         List<Long> requests = new ArrayList<>();
         JobPollingCoordinator.JobOperations operations = new JobPollingCoordinator.JobOperations() {
-            @Override
-            public TowerJobStatus pollStatus() throws AnsibleTowerException {
+            @Override public TowerJobStatus pollStatus() throws AnsibleTowerException {
                 requests.add(clock.currentTimeMillis());
-                int call = requests.size();
-                if(call == 1 || call == 2 || call == 4) {
-                    clock.sleep(30000L);
-                    throw new AnsibleTowerTransientException("read timed out", new java.net.SocketTimeoutException());
-                }
-                return call == 5 ? completed(false) : running();
+                clock.sleep(120000L);
+                throw new AnsibleTowerTransientException("HTTP deadline exhausted", new java.net.SocketTimeoutException());
             }
-
-            @Override
-            public Vector<String> pollLogs() {
-                throw new AssertionError("Logs disabled");
-            }
+            @Override public Vector<String> pollLogs() { throw new AssertionError("Logs disabled"); }
         };
-        JobPollingCoordinator.Result result = new JobPollingCoordinator(operations,
-            new PrintStream(new ByteArrayOutputStream()), "false", clock, new TowerLogger()).waitForCompletion();
-
-        assertThat(result.isSuccessful(), is(true));
-        assertThat(requests, is(Arrays.asList(0L, 35000L, 75000L, 80000L, 115000L)));
+        JobPollingCoordinator coordinator = new JobPollingCoordinator(operations,
+            new PrintStream(new ByteArrayOutputStream()), "false", clock, new TowerLogger());
+        assertThrows(AnsibleTowerTransientException.class, coordinator::waitForCompletion);
+        assertThat(requests, is(Arrays.asList(0L)));
+        assertThat(clock.currentTimeMillis(), is(120000L));
     }
 
     @Test

@@ -23,6 +23,7 @@ import org.kohsuke.stapler.verb.POST;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.util.Properties;
+import org.jenkinsci.plugins.ansible_tower.util.TowerHttpTimeouts;
 
 import static com.cloudbees.plugins.credentials.CredentialsMatchers.instanceOf;
 
@@ -30,6 +31,10 @@ import static com.cloudbees.plugins.credentials.CredentialsMatchers.instanceOf;
  * @author Janario Oliveira
  */
 public class AnsibleTowerProjectSyncFreestyle extends Builder {
+    private Integer connectTimeoutSeconds;
+    private Integer connectionPoolTimeoutSeconds;
+    private Integer readTimeoutSeconds;
+    private Integer requestTimeoutSeconds;
 
 	private @NonNull String towerServer     = DescriptorImpl.towerServer;
 	private String towerCredentialsId       = "";
@@ -37,6 +42,32 @@ public class AnsibleTowerProjectSyncFreestyle extends Builder {
     private Boolean verbose                 = DescriptorImpl.verbose;
     private Boolean importTowerLogs			= DescriptorImpl.importTowerLogs;
     private Boolean removeColor				= DescriptorImpl.removeColor;
+
+    public Integer getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectTimeoutSeconds(Object value) {
+        this.connectTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectTimeoutSeconds", value);
+    }
+    public Integer getConnectionPoolTimeoutSeconds() { return connectionPoolTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectionPoolTimeoutSeconds(Object value) {
+        this.connectionPoolTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectionPoolTimeoutSeconds", value);
+    }
+    public Integer getReadTimeoutSeconds() { return readTimeoutSeconds; }
+    @DataBoundSetter
+    public void setReadTimeoutSeconds(Object value) {
+        this.readTimeoutSeconds = TowerHttpTimeouts.validateSeconds("readTimeoutSeconds", value);
+    }
+
+    public Integer getRequestTimeoutSeconds() { return requestTimeoutSeconds; }
+    @DataBoundSetter
+    public void setRequestTimeoutSeconds(Object value) {
+        this.requestTimeoutSeconds = TowerHttpTimeouts.validateSeconds("requestTimeoutSeconds", value);
+    }
+
+    public TowerHttpTimeouts getHttpTimeouts() {
+        return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds, readTimeoutSeconds, requestTimeoutSeconds);
+    }
 
 	@DataBoundConstructor
 	public AnsibleTowerProjectSyncFreestyle(
@@ -91,7 +122,7 @@ public class AnsibleTowerProjectSyncFreestyle extends Builder {
 		boolean runResult = runner.projectSync(
 				listener.getLogger(), this.getTowerServer(), this.getTowerCredentialsId(), this.project,
 				this.verbose, this.importTowerLogs, this.getRemoveColor(), envVars,
-				build.getWorkspace(), build, new Properties(), false
+				build.getWorkspace(), build, new Properties(), false, this.getHttpTimeouts()
 		);
 		if(runResult) {
 			build.setResult(Result.SUCCESS);

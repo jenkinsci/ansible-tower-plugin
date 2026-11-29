@@ -23,11 +23,16 @@ import org.kohsuke.stapler.verb.POST;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
 import java.util.Properties;
+import org.jenkinsci.plugins.ansible_tower.util.TowerHttpTimeouts;
 
 /**
  * @author Janario Oliveira
  */
 public class AnsibleTowerProjectRevisionFreestyle extends Builder {
+    private Integer connectTimeoutSeconds;
+    private Integer connectionPoolTimeoutSeconds;
+    private Integer readTimeoutSeconds;
+    private Integer requestTimeoutSeconds;
 
 	private @NonNull String towerServer     = DescriptorImpl.towerServer;
 	private String towerCredentialsId       = "";
@@ -35,6 +40,32 @@ public class AnsibleTowerProjectRevisionFreestyle extends Builder {
 	private String revision                 = DescriptorImpl.revision;
     private Boolean verbose                 = DescriptorImpl.verbose;
 	private Boolean throwExceptionWhenFail  = true;
+
+    public Integer getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectTimeoutSeconds(Object value) {
+        this.connectTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectTimeoutSeconds", value);
+    }
+    public Integer getConnectionPoolTimeoutSeconds() { return connectionPoolTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectionPoolTimeoutSeconds(Object value) {
+        this.connectionPoolTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectionPoolTimeoutSeconds", value);
+    }
+    public Integer getReadTimeoutSeconds() { return readTimeoutSeconds; }
+    @DataBoundSetter
+    public void setReadTimeoutSeconds(Object value) {
+        this.readTimeoutSeconds = TowerHttpTimeouts.validateSeconds("readTimeoutSeconds", value);
+    }
+
+    public Integer getRequestTimeoutSeconds() { return requestTimeoutSeconds; }
+    @DataBoundSetter
+    public void setRequestTimeoutSeconds(Object value) {
+        this.requestTimeoutSeconds = TowerHttpTimeouts.validateSeconds("requestTimeoutSeconds", value);
+    }
+
+    public TowerHttpTimeouts getHttpTimeouts() {
+        return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds, readTimeoutSeconds, requestTimeoutSeconds);
+    }
 
 	@DataBoundConstructor
 	public AnsibleTowerProjectRevisionFreestyle(
@@ -91,7 +122,7 @@ public class AnsibleTowerProjectRevisionFreestyle extends Builder {
 				listener.getLogger(), this.getTowerServer(), this.getTowerCredentialsId(),
 				this.project, this.revision,
 				this.verbose,
-				envVars, build.getWorkspace(), build, new Properties()
+				envVars, build.getWorkspace(), build, new Properties(), this.getHttpTimeouts()
 		);
 		if(runResult) {
 			build.setResult(Result.SUCCESS);
