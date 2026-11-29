@@ -27,14 +27,46 @@ import org.kohsuke.stapler.verb.POST;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Properties;
+import org.jenkinsci.plugins.ansible_tower.util.TowerHttpTimeouts;
 
 public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
+    private Integer connectTimeoutSeconds;
+    private Integer connectionPoolTimeoutSeconds;
+    private Integer readTimeoutSeconds;
+    private Integer requestTimeoutSeconds;
+
     private String towerServer              = "";
     private String towerCredentialsId       = "";
     private String project                  = "";
     private String revision                 = "";
     private Boolean verbose                 = false;
     private Boolean throwExceptionWhenFail  = true;
+
+    public Integer getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectTimeoutSeconds(Object value) {
+        this.connectTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectTimeoutSeconds", value);
+    }
+    public Integer getConnectionPoolTimeoutSeconds() { return connectionPoolTimeoutSeconds; }
+    @DataBoundSetter
+    public void setConnectionPoolTimeoutSeconds(Object value) {
+        this.connectionPoolTimeoutSeconds = TowerHttpTimeouts.validateSeconds("connectionPoolTimeoutSeconds", value);
+    }
+    public Integer getReadTimeoutSeconds() { return readTimeoutSeconds; }
+    @DataBoundSetter
+    public void setReadTimeoutSeconds(Object value) {
+        this.readTimeoutSeconds = TowerHttpTimeouts.validateSeconds("readTimeoutSeconds", value);
+    }
+
+    public Integer getRequestTimeoutSeconds() { return requestTimeoutSeconds; }
+    @DataBoundSetter
+    public void setRequestTimeoutSeconds(Object value) {
+        this.requestTimeoutSeconds = TowerHttpTimeouts.validateSeconds("requestTimeoutSeconds", value);
+    }
+
+    public TowerHttpTimeouts getHttpTimeouts() {
+        return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds, readTimeoutSeconds, requestTimeoutSeconds);
+    }
 
     @DataBoundConstructor
     public AnsibleTowerProjectRevisionStep(
@@ -161,14 +193,14 @@ public class AnsibleTowerProjectRevisionStep extends AbstractStepImpl {
             if(step.getVerbose() != null) { verbose = step.getVerbose(); }
             boolean throwExceptionWhenFail = true;
             if(step.getThrowExceptionWhenFail() != null) { throwExceptionWhenFail = step.getThrowExceptionWhenFail(); }
-            Properties map = new Properties();
+            Properties map = new org.jenkinsci.plugins.ansible_tower.util.TowerStepResult();
             boolean runResult;
             try {
                 runResult = runner.projectRevision(
                         listener.getLogger(), step.getTowerServer(), step.getTowerCredentialsId(),
                         project, revision,
                         verbose,
-                        envVars, ws, run, map
+                        envVars, ws, run, map, step.getHttpTimeouts()
                 );
             } catch(RuntimeException failure) {
                 throw new AbortException(TowerLogger.reportUnexpected(

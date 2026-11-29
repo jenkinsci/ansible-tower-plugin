@@ -13,7 +13,6 @@ public final class JobPollingCoordinator {
 
     static final long STATUS_POLL_INTERVAL_MS = 5000L;
     static final long LOG_POLL_INTERVAL_MS = 10000L;
-    static final long[] STATUS_RETRY_DELAYS_MS = {5000L, 10000L, 20000L, 30000L, 30000L};
     static final long[] LOG_RETRY_DELAYS_MS = {10000L, 20000L, 30000L};
     static final long[] FINAL_LOG_RETRY_DELAYS_MS = {2000L, 5000L};
 
@@ -93,7 +92,6 @@ public final class JobPollingCoordinator {
     public Result waitForCompletion() throws AnsibleTowerException, InterruptedException {
         long nextStatusPoll = clock.currentTimeMillis();
         long nextLogPoll = nextStatusPoll;
-        int statusFailures = 0;
         int logFailures = 0;
 
         while(true) {
@@ -105,25 +103,14 @@ public final class JobPollingCoordinator {
             if(now >= nextStatusPoll) {
                 try {
                     TowerJobStatus status = job.pollStatus();
-                    if(statusFailures > 0) {
-                        recovered("job status", statusFailures);
-                    }
-                    statusFailures = 0;
                     if(status.isCompleted()) {
                         String logResult = logsEnabled ? importFinalLogs(logFailures) : LOG_IMPORT_SKIPPED;
                         return new Result(!status.isFailed(), logResult);
                     }
                     nextStatusPoll = now + STATUS_POLL_INTERVAL_MS;
                 } catch(AnsibleTowerTransientException transientFailure) {
-                    statusFailures++;
-                    if(statusFailures > STATUS_RETRY_DELAYS_MS.length) {
-                        exhausted("job status", transientFailure, statusFailures);
-                        throw transientFailure;
-                    }
-                    long delay = STATUS_RETRY_DELAYS_MS[statusFailures - 1];
-                    retry("job status", transientFailure, statusFailures,
-                        STATUS_RETRY_DELAYS_MS.length, delay);
-                    nextStatusPoll = clock.currentTimeMillis() + delay;
+                    exhausted("job status", transientFailure);
+                    throw transientFailure;
                 }
             }
 
@@ -206,9 +193,8 @@ public final class JobPollingCoordinator {
         console.println(PREFIX + "INFO: " + message);
     }
 
-    private void exhausted(String operation, AnsibleTowerTransientException failure, int attempts) {
-        String message = operation + " request exhausted retries after " + attempts
-            + " attempts: " + describe(failure);
+    private void exhausted(String operation, AnsibleTowerTransientException failure) {
+        String message = "HTTP recovery could not confirm " + operation + ": " + describe(failure);
         systemLogger.severe(message);
         console.println(PREFIX + "ERROR: " + message);
     }

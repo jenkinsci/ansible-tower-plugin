@@ -54,6 +54,7 @@ Each configured installation has the following fields:
 | API Base Path | Use `/api/v2` for Tower/AWX or `/api/controller/v2` for AAP 2.5+ controller APIs. |
 | Credentials | Default Jenkins credential for this installation. Pipeline and Freestyle steps can override it. |
 | HTTP Read Timeout (seconds) | Socket read timeout for all requests, including authentication and Test Connection. Defaults to 30 seconds; accepts whole numbers from 1 to 2147483. Connect and connection-pool acquisition timeouts remain 10 seconds. |
+| HTTP request budget (seconds) | Total time for one logical HTTP call, including authentication, connection waits, response body and safe retries. Default: the larger of 120 seconds and the effective read timeout. |
 | Enable Debugging | Allows detailed `FINE` diagnostics. A Jenkins Log Recorder must also enable `FINE` or `ALL`. |
 
 Use **Test Connection** to verify the URL, API path, TLS certificate, and credential.
@@ -368,6 +369,52 @@ Jenkins may require additional Script Security approvals before untrusted Pipeli
 
 When username/password authentication creates a temporary token, async mode releases the launch token before returning. Later handle calls may acquire another token; call `releaseToken()` when the handle is no longer needed.
 
+## HTTP recovery and timeout overrides
+
+All three Pipeline operations and their Freestyle steps accept the following optional
+whole-second settings. Blank/null step values inherit installation values where available.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `connectTimeoutSeconds` | 10 | Establishing a connection. |
+| `connectionPoolTimeoutSeconds` | 10 | Acquiring a pooled connection. |
+| `readTimeoutSeconds` | Installation, otherwise 30 | A period without incoming response data. |
+| `requestTimeoutSeconds` | Installation, otherwise max(120, effective read timeout) | One logical HTTP request including safe retries. |
+
+Values must be whole numbers from 1 to 2147483; zero/unlimited, fractional and
+overflowing values are rejected. Step overrides do not alter installation settings.
+Global Test Connection uses the installation read timeout and request budget, including
+unsaved form values. Each logical request, including ping, has its own deadline;
+monitoring a long-running playbook can involve many successful requests.
+
+For the temporary AAP queueing workaround, configure **both** read timeout and request
+budget to 120 seconds on the installation, or explicitly on a step:
+
+```groovy
+ansibleTower(
+    towerServer: 'aap', jobTemplate: 'deploy', templateType: 'job',
+    towerLogLevel: 'false',
+    readTimeoutSeconds: 120, requestTimeoutSeconds: 120
+)
+```
+
+A request that succeeds after 69 seconds can return normally. Reducing every attempt
+to a few seconds just to retry can abandon healthy queued requests and add load.
+The socket timeout remains effective: a 30-second read limit cannot receive a POST
+response delayed by 69 seconds, even when its request budget is 120 seconds.
+
+Launch/sync POSTs are never automatically repeated. If a successful response has a
+usable execution ID, monitoring uses that ID. If its body is unavailable but its
+`Location` header identifies a resource on the same controller, the plugin can recover
+that identity and confirm it through GET. No matching ID/Location means the launch
+outcome remains unknown; the plugin does not adopt the latest job or change template
+prompt policy. A read failure after launch does not trigger cancellation or relaunch.
+
+HTTP connections are reused within a connector and closed at operation boundaries.
+In-flight requests and retry waits respond to interruption. Cancellation has a separate
+maximum 10-second budget; a cancel request acknowledgement is not a terminal job result.
+Remote token cleanup after a failed request cannot extend its exhausted deadline.
+
 ## Returned values
 
 Synchronous job results are returned as a `java.util.Properties` object containing:
@@ -378,13 +425,28 @@ Synchronous job results are returned as a `java.util.Properties` object containi
 | `JOB_URL` | Always after launch | Link to controller job output. |
 | `JOB_RESULT` | Synchronous execution | `SUCCESS` or `FAILED`. |
 | `LOG_IMPORT_RESULT` | Always after launch | `SKIPPED`, `DEFERRED`, `SUCCESS`, or `PARTIAL`. |
-| Exported keys | After export processing | Values produced through `JENKINS_EXPORT`. |
+| `OPERATION_STATE` | Every returned operation result | `NOT_LAUNCHED`, `ACCEPTED`, `COMPLETED`, or `UNKNOWN`. |
+| `ERROR_TYPE` | Every returned operation result | `NONE`, `TRANSPORT`, `HTTP`, `AUTH`, `VALIDATION`, `INTEGRATION`, or `INTERRUPTED`. |
+| `AAP_STATUS` / `LAST_STATUS_AT` | Last successful status observation | Raw AAP status and UTC observation time; empty when not observed. |
+| Exported keys | After export processing | Values produced through `JENKINS_EXPORT`; system outcome fields are reserved. |
 
 `JOB_RESULT` reflects only the final AAP job result. Event import is best-effort: if AAP
 finishes successfully while its event or workflow-node endpoints remain unavailable,
 the step returns `JOB_RESULT=SUCCESS` and `LOG_IMPORT_RESULT=PARTIAL`.
 
 Project sync results similarly contain `SYNC_ID`, `SYNC_URL`, and, for synchronous execution, `SYNC_RESULT`.
+
+`UNKNOWN` is adapter metadata, not a Jenkins build status or a claim that the playbook
+failed. The default `throwExceptionWhenFail: true` still reports operation failures.
+With `false`, callers receive structured metadata even when `JOB_RESULT`/`SYNC_RESULT`
+cannot yet be confirmed. Inspect `OPERATION_STATE` and `ERROR_TYPE`; do not interpret
+a missing execution result as success. `AAP_STATUS` is the last observation, not proof
+that the controller still has that status during a connectivity outage. Pipeline result
+reads work in the sandbox without a general whitelist for arbitrary `Properties`.
+
+Automatic recovery across a Jenkins restart is not provided by this change. Async
+handles preserve timeout configuration, but this does not certify credential restoration
+or every restart/resume scenario.
 
 Groovy property access such as `result.JOB_ID`, `result['JOB_ID']`, or
 `result.get('JOB_ID')` can resolve to `java.util.Dictionary.get(Object)` and be
@@ -500,20 +562,18 @@ sudo journalctl -u jenkins --no-pager \
   | grep -E '\[Ansible-Tower\].*(502|503|504|attempt=|exhausted retries)'
 ```
 
-Synchronous jobs poll status every five seconds and events every ten seconds. Status
-HTTP 502, 503, and 504 responses back off for 5, 10, 20, 30, and 30 seconds before
-the status path fails. Event failures use an independent 10, 20, then 30-second
-backoff and never delay status polling. After completion, event import is attempted
-immediately and, for transient failures, again after two and five seconds.
+Synchronous jobs poll status every five seconds and events every ten seconds. Metadata
+and status reads recover from transient transport errors and HTTP 429/502/503/504
+within one request deadline. Backoff grows with jitter, up to 30 seconds, and honors
+`Retry-After` when present. Successful responses return immediately; the client does
+not wait for the full budget. There is no second polling retry loop after this budget
+is exhausted. Event import retains its separate policy.
 
-All controller HTTP clients use a 10-second connect timeout, a 10-second connection
-pool timeout, and a 30-second read timeout. Transport timeouts, refused/reset
-connections, and empty HTTP responses are treated as transient; TLS, URL, and
-configuration errors are not.
+Connection and pool-acquisition defaults remain 10 seconds; the socket read default
+is 30 seconds. Read timeout bounds an idle period, while the request budget bounds
+attempts, body reads and backoff together. These limits do not bound playbook runtime;
+use Jenkins Pipeline `timeout` for the overall build or stage.
 
-### Common checks
-
-- A `401` normally indicates an invalid or expired credential.
 - A `403` normally indicates insufficient controller permissions.
 - A `404` often indicates the wrong API Base Path or a resource that does not exist.
 - Repeated `502`, `503`, or `504` responses usually point to the AAP gateway, route, load balancer, or controller availability rather than a Jenkins credential issue.
@@ -542,3 +602,12 @@ The HPI is generated at `target/ansible-tower.hpi`.
 - Contributions should include tests for behavior changes and pass `mvn verify`.
 
 This project is licensed under the MIT License.
+
+### Optional live-controller smoke test
+
+Select a harmless template yourself. Set `TOWER_LIVE_CREDENTIAL_FILE` to a local file
+with URL, username and password on three separate lines, and `TOWER_LIVE_TEMPLATE_ID`
+to its numeric ID. Run `mvn -Dtest=LiveAapSmokeTest test`. This launches a real job from
+an isolated Jenkins test harness; it does not install a plugin into another Jenkins
+server. Keep the credential file outside the repository. Without both variables the
+test is skipped. Fault injection uses local HTTP fixtures, never the live controller.

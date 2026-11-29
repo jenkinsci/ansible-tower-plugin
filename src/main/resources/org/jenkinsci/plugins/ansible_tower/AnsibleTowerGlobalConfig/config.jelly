@@ -22,10 +22,13 @@
                     <f:entry title="${%HTTP Read Timeout (seconds)}" field="towerReadTimeoutSeconds" help="/plugin/ansible-tower/help-read-timeout.html">
                         <f:number default="30" min="1" max="2147483"/>
                     </f:entry>
+                    <f:entry title="HTTP request budget (seconds)" field="towerRequestTimeoutSeconds" help="/plugin/ansible-tower/help-http-timeouts.html">
+                        <f:number min="1" max="2147483"/>
+                    </f:entry>
 
                     <f:validateButton
                             title="${%Test Connection}" progress="${%Testing...}"
-                            method="testTowerConnection" with="towerURL,towerApiBasePath,towerCredentialsId,towerReadTimeoutSeconds,enableDebugging" />
+                            method="testTowerConnection" with="towerURL,towerApiBasePath,towerCredentialsId,towerReadTimeoutSeconds,towerRequestTimeoutSeconds,enableDebugging" />
 
                     <f:entry>
                         <div align="right">

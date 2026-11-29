@@ -83,14 +83,16 @@ class TowerInstallationTest {
             TowerInstallation installation = new TowerInstallation("tower", url, "token", false, false);
             TowerInstallation.TowerInstallationDescriptor descriptor =
                 (TowerInstallation.TowerInstallationDescriptor) installation.getDescriptor();
-            assertThat(descriptor.doTestTowerConnection(url, "/api/v2", "token", "1", false).kind,
+            assertThat(descriptor.doTestTowerConnection(url, "/api/v2", "token", "1", "1", false).kind,
                 is(FormValidation.Kind.ERROR));
             assertThat(descriptor.doTestTowerConnection(url, "/api/v2", "token", "3", false).kind,
                 is(FormValidation.Kind.OK));
             installation.setTowerReadTimeoutSeconds(1);
+            installation.setTowerRequestTimeoutSeconds(1);
             assertThrows(org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerException.class,
                 () -> installation.getTowerConnector().testConnection());
             installation.setTowerReadTimeoutSeconds(3);
+            installation.setTowerRequestTimeoutSeconds(3);
             installation.getTowerConnector().testConnection();
         } finally {
             server.stop(0);

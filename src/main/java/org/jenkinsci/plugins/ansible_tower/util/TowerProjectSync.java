@@ -25,12 +25,9 @@ public class TowerProjectSync implements Serializable {
         if (response.getStatusLine().getStatusCode() != 202 && response.getStatusLine().getStatusCode() != 200) {
             throw new AnsibleTowerRequestException("Unexpected error code returned when launching project sync (" + response.getStatusLine().getStatusCode() + ")");
         }
-        try {
-            String json = EntityUtils.toString(response.getEntity());
-            this.syncData = JSONObject.fromObject(json);
-        } catch (IOException ioe) {
-            throw new AnsibleTowerException("Unable to read project sync launch response and convert it into json: " + ioe.getMessage());
-        }
+        this.syncData = connection.readCreatedResource(response, "project_updates");
+        connection.getOutcome().accepted(syncData.getLong("id"), "project_sync");
+        connection.getOutcome().setResourceUrl(connection.getProjectSyncURL(syncData.getLong("id")));
     }
 
     private void loadSync(int method)  throws AnsibleTowerException {
@@ -41,6 +38,8 @@ public class TowerProjectSync implements Serializable {
         try {
             String json = EntityUtils.toString(response.getEntity());
             this.syncData = JSONObject.fromObject(json);
+            connection.getOutcome().observed(syncData.optString("status", ""),
+                syncData.containsKey("finished") && !syncData.getString("finished").equalsIgnoreCase("null"));
         } catch (IOException ioe) {
             throw new AnsibleTowerException("Unable to read project sync response and convert it into json: " + ioe.getMessage());
         }
@@ -105,7 +104,7 @@ public class TowerProjectSync implements Serializable {
     }
 
     public void cancelSync() throws AnsibleTowerException {
-        HttpResponse response = this.connection.makeRequest(connection.POST, syncData.getJSONObject("related").getString("cancel"), null, false);
+        HttpResponse response = this.connection.cancelExecution(syncData.getJSONObject("related").getString("cancel"));
         this.connection.releaseToken();
         // 202 is the expected response so we can ignore this
         // 405 can mean that the project sync can't be canceled

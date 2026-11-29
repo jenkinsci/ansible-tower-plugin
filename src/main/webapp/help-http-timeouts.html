@@ -1,0 +1,12 @@
+<div>
+    Timeouts are whole seconds from 1 to 2147483. Blank step values inherit their
+    defaults. Connect and connection acquisition default to 10 seconds. Read timeout
+    inherits the installation setting (30 seconds if unset) and limits idle socket
+    time. Request budget inherits the installation setting, or defaults to the larger
+    of 120 seconds and effective read timeout. It bounds a logical request's
+    authentication, connection waits, body reads and safe retries together.
+    For a temporary 120-second AAP queueing buffer, set both read timeout and request
+    budget to 120. Responses return as soon as available. These settings do not limit
+    playbook runtime. Launch/sync POSTs are not automatically repeated when the outcome
+    is unknown. HTTP failures do not establish that the AAP execution failed.
+</div>
