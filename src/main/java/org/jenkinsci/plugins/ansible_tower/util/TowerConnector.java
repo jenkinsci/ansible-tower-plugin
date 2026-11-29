@@ -72,6 +72,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
     private int connectTimeoutSeconds;
     private int connectionPoolTimeoutSeconds;
     private int requestTimeoutSeconds;
+    private final boolean skipTlsVerification;
     private transient TowerRequestBudget failedBudget;
     private transient DefaultHttpClient httpClient;
     private transient ThreadLocal<TowerRequestBudget> activeBudget;
@@ -125,6 +126,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
 
     public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
             Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts) {
+        this(url, username, password, oauthToken, trustAllCerts, debug, apiBasePath, httpTimeouts, false);
+    }
+
+    TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
+            Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts, boolean skipTlsVerification) {
+        this.skipTlsVerification = skipTlsVerification;
         TowerHttpTimeouts effective = httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts;
         this.readTimeoutSeconds = effective.getReadTimeoutSeconds();
         this.requestTimeoutSeconds = effective.getRequestTimeoutSeconds();
@@ -136,6 +143,9 @@ public class TowerConnector implements Serializable, AutoCloseable {
         this.password = password;
         this.oauthToken = oauthToken;
         this.setDebug(debug);
+        if(skipTlsVerification) {
+            logger.warning("Force Trust Cert is enabled: HTTPS certificate and hostname verification is disabled for this Tower installation");
+        }
         try {
             this.getVersion();
             logger.info("Connected to Tower: version=" + this.towerVersion.getVersion());
@@ -149,7 +159,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
     }
 
     /**
-     * @deprecated Certificate validation is always enforced.
+     * @deprecated This legacy setting is ignored. TLS exceptions must be explicitly configured on the installation.
      */
     @Deprecated
     public void setTrustAllCerts(boolean trustAllCerts) {
@@ -158,7 +168,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
     public void setDebug(boolean debug) {
         logger.setDebugging(debug);
     }
-    public void setConsole(PrintStream console) { logger.setConsole(console); }
+    public void setConsole(PrintStream console) {
+        logger.setConsole(console);
+        if(skipTlsVerification) {
+            logger.consoleWarning("Force Trust Cert is enabled: HTTPS certificate and hostname verification is disabled for this Tower installation");
+        }
+    }
     public synchronized void setRemoveColor(boolean removeColor) { this.removeColor = removeColor;}
     public void setGetWorkflowChildLogs(boolean importChildWorkflowLogs) { this.importChildWorkflowLogs = importChildWorkflowLogs; }
     public void setGetFullLogs(boolean getFullLogs) { this.getFullLogs = getFullLogs; }
@@ -197,7 +212,24 @@ public class TowerConnector implements Serializable, AutoCloseable {
             connectTimeoutSeconds == 0 ? null : connectTimeoutSeconds,
             connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
             readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
-        httpClient = new DefaultHttpClient(new PoolingClientConnectionManager(), params);
+        PoolingClientConnectionManager connections;
+        if(skipTlsVerification) {
+            // Only this connector's pool may bypass verification. Never change JVM-wide TLS defaults.
+            org.apache.http.conn.scheme.SchemeRegistry schemes = new org.apache.http.conn.scheme.SchemeRegistry();
+            schemes.register(new org.apache.http.conn.scheme.Scheme("http", 80,
+                org.apache.http.conn.scheme.PlainSocketFactory.getSocketFactory()));
+            try {
+                org.apache.http.conn.ssl.SSLSocketFactory ssl = new org.apache.http.conn.ssl.SSLSocketFactory(
+                    (chain, authType) -> true, org.apache.http.conn.ssl.SSLSocketFactory.ALLOW_ALL_HOSTNAME_VERIFIER);
+                schemes.register(new org.apache.http.conn.scheme.Scheme("https", 443, ssl));
+            } catch(java.security.GeneralSecurityException failure) {
+                throw new AnsibleTowerException("Unable to configure the installation's HTTPS connection", failure);
+            }
+            connections = new PoolingClientConnectionManager(schemes);
+        } else {
+            connections = new PoolingClientConnectionManager();
+        }
+        httpClient = new DefaultHttpClient(connections, params);
         org.apache.http.impl.client.DefaultHttpRequestRetryHandler legacyReads =
             new org.apache.http.impl.client.DefaultHttpRequestRetryHandler();
         httpClient.setHttpRequestRetryHandler((failure, attempt, context) -> {

@@ -41,9 +41,10 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
     private String towerCredentialsId;
     private Integer towerReadTimeoutSeconds;
     private Integer towerRequestTimeoutSeconds;
+    private boolean skipTlsVerification;
     /**
      * Retained only so Jenkins can load configuration written by older plugin versions.
-     * Certificate validation is always enforced.
+     * This legacy flag is ignored. A new explicit opt-in prevents silent TLS downgrades on upgrade.
      */
     @Deprecated
     private final boolean towerTrustCert;
@@ -104,6 +105,13 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
         return this.enableDebugging;
     }
 
+    public boolean getSkipTlsVerification() { return skipTlsVerification; }
+
+    @DataBoundSetter
+    public void setSkipTlsVerification(boolean skipTlsVerification) {
+        this.skipTlsVerification = skipTlsVerification;
+    }
+
     public void setTowerCredentialsId(String towerCredentialsId) {
         this.towerCredentialsId = towerCredentialsId;
     }
@@ -114,13 +122,13 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
 
     public TowerConnector getTowerConnector() {
         return TowerInstallation.getTowerConnectorStatic(this.towerURL, this.towerCredentialsId, this.towerTrustCert,
-                this.enableDebugging, this.run, this.getTowerApiBasePath(), new TowerHttpTimeouts(null, null, getTowerReadTimeoutSeconds(), towerRequestTimeoutSeconds));
+                this.enableDebugging, this.run, this.getTowerApiBasePath(), new TowerHttpTimeouts(null, null, getTowerReadTimeoutSeconds(), towerRequestTimeoutSeconds), skipTlsVerification);
     }
 
     public TowerConnector getTowerConnector(TowerHttpTimeouts httpTimeouts) {
         return getTowerConnectorStatic(towerURL, towerCredentialsId, towerTrustCert, enableDebugging,
             run, getTowerApiBasePath(), (httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts)
-                .withReadTimeoutDefault(getTowerReadTimeoutSeconds()).withRequestTimeoutDefault(towerRequestTimeoutSeconds));
+                .withReadTimeoutDefault(getTowerReadTimeoutSeconds()).withRequestTimeoutDefault(towerRequestTimeoutSeconds), skipTlsVerification);
     }
 
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
@@ -144,6 +152,13 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
 
     public static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
             boolean enableDebugging, Run run, String towerApiBasePath, TowerHttpTimeouts httpTimeouts) {
+        return getTowerConnectorStatic(towerURL, towerCredentialsId, trustCert, enableDebugging, run,
+            towerApiBasePath, httpTimeouts, false);
+    }
+
+    private static TowerConnector getTowerConnectorStatic(String towerURL, String towerCredentialsId, boolean trustCert,
+            boolean enableDebugging, Run run, String towerApiBasePath, TowerHttpTimeouts httpTimeouts,
+            boolean skipTlsVerification) {
         String username = null;
         String password = null;
         String oauth_token = null;
@@ -159,7 +174,7 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 oauth_token = secret.getSecret().getPlainText();
             }
         }
-        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, httpTimeouts);
+        TowerConnector testConnector = new TowerConnector(towerURL, username, password, oauth_token, trustCert, enableDebugging, towerApiBasePath, httpTimeouts, skipTlsVerification);
         return testConnector;
     }
     
@@ -196,6 +211,15 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 null, enableDebugging);
         }
 
+        @Deprecated
+        @StaplerNotDispatchable
+        public FormValidation doTestTowerConnection(String towerURL, String towerApiBasePath,
+                String towerCredentialsId, String towerReadTimeoutSeconds, String towerRequestTimeoutSeconds,
+                boolean enableDebugging) {
+            return doTestTowerConnection(towerURL, towerApiBasePath, towerCredentialsId, towerReadTimeoutSeconds,
+                towerRequestTimeoutSeconds, enableDebugging, false);
+        }
+
         // This requires a POST method to protect from CSFR
         @POST
         public FormValidation doTestTowerConnection(
@@ -204,7 +228,8 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 @QueryParameter("towerCredentialsId") final String towerCredentialsId,
                 @QueryParameter("towerReadTimeoutSeconds") final String towerReadTimeoutSeconds,
                 @QueryParameter("towerRequestTimeoutSeconds") final String towerRequestTimeoutSeconds,
-                @QueryParameter("enableDebugging") final boolean enableDebugging
+                @QueryParameter("enableDebugging") final boolean enableDebugging,
+                @QueryParameter("skipTlsVerification") final boolean skipTlsVerification
         ) {
             // Also, validate that we are an Administrator
             Jenkins.getInstance().checkPermission(Jenkins.ADMINISTER);
@@ -214,9 +239,11 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
                 int readTimeout = parseReadTimeoutSeconds(towerReadTimeoutSeconds);
                 TowerConnector testConnector = TowerInstallation.getTowerConnectorStatic(towerURL, towerCredentialsId,
                     false, enableDebugging, null, towerApiBasePath, new TowerHttpTimeouts(null, null, readTimeout,
-                        TowerHttpTimeouts.validateSeconds("towerRequestTimeoutSeconds", towerRequestTimeoutSeconds)));
+                        TowerHttpTimeouts.validateSeconds("towerRequestTimeoutSeconds", towerRequestTimeoutSeconds)), skipTlsVerification);
                 testConnector.testConnection();
-                return FormValidation.ok("Success");
+                return skipTlsVerification
+                    ? FormValidation.warning("Connection succeeded with Force Trust Cert enabled: HTTPS certificate and hostname verification is disabled")
+                    : FormValidation.ok("Success");
             } catch (Exception e) {
                 return FormValidation.error(e.getMessage());
             }

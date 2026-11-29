@@ -1,0 +1,10 @@
+<div>
+    Force Trust Cert skips HTTPS certificate-chain and hostname verification for this
+    installation only. It can connect to legacy Tower servers by IP when their
+    certificate identifies a different hostname, but an attacker able to intercept
+    the connection could capture credentials and control responses.
+    Prefer a trusted certificate with the server IP in its Subject Alternative Name.
+    This option is disabled by default and must be explicitly enabled by an administrator;
+    an old saved Force Trust Cert value does not enable it after upgrade.
+    It does not enable redirects, weak TLS protocols, or encryption for HTTP URLs.
+</div>
