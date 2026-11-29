@@ -54,11 +54,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
     public static final String API_BASE_PATH_LEGACY = "/api/v2";
     public static final String API_BASE_PATH_AAP_CONTROLLER = "/api/controller/v2";
     public static final String API_GATEWAY_TOKEN_ENDPOINT = "/api/gateway/v1/tokens/";
-    public static final int DEFAULT_READ_TIMEOUT_SECONDS = 30;
-    public static final int MAX_READ_TIMEOUT_SECONDS = Integer.MAX_VALUE / 1000;
+    public static final int DEFAULT_READ_TIMEOUT_SECONDS = TowerHttpTimeouts.DEFAULT_READ_SECONDS;
+    public static final int MAX_READ_TIMEOUT_SECONDS = TowerHttpTimeouts.MAX_SECONDS;
     private static final String ARTIFACTS = "artifacts";
     private static final int MAX_TRANSIENT_GATEWAY_RETRIES = 5;
     private static final long TRANSIENT_GATEWAY_RETRY_DELAY_MS = 10000L;
+    private static final Set<String> TERMINAL_JOB_STATUSES = Set.of("successful", "failed", "error", "canceled");
 
     private transient String authorizationHeader = null;
     private transient String oauthToken = null;
@@ -101,6 +102,9 @@ public class TowerConnector implements Serializable, AutoCloseable {
 
     private boolean removeColor = true;
     private boolean getFullLogs = false;
+    private static final int MAX_FAILURE_MESSAGE_LENGTH = 16384;
+    private StringBuilder failureMessages = new StringBuilder();
+    private Set<String> failureEventIds = new HashSet<String>();
     private HashMap<String, String> jenkinsExports = new HashMap<String, String>();
 
     public TowerConnector(String url, String username, String password) { this(url, username, password, null, false, false); }
@@ -154,10 +158,11 @@ public class TowerConnector implements Serializable, AutoCloseable {
         logger.setDebugging(debug);
     }
     public void setConsole(PrintStream console) { logger.setConsole(console); }
-    public void setRemoveColor(boolean removeColor) { this.removeColor = removeColor;}
+    public synchronized void setRemoveColor(boolean removeColor) { this.removeColor = removeColor;}
     public void setGetWorkflowChildLogs(boolean importChildWorkflowLogs) { this.importChildWorkflowLogs = importChildWorkflowLogs; }
     public void setGetFullLogs(boolean getFullLogs) { this.getFullLogs = getFullLogs; }
-    public HashMap<String, String> getJenkinsExports() { return jenkinsExports; }
+    public synchronized HashMap<String, String> getJenkinsExports() { return jenkinsExports; }
+    public synchronized String getFailureMessage() { return failureMessages == null ? "" : failureMessages.toString(); }
 
     static String normalizeBaseURL(String baseURL) {
         if(baseURL != null) {
@@ -1088,6 +1093,17 @@ public class TowerConnector implements Serializable, AutoCloseable {
         if(response.getStatusLine().getStatusCode() == 201) {
             JSONObject created = readCreatedResource(response, templateType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)
                 ? new String[] {"workflow_jobs"} : new String[] {"jobs", "workflow_jobs"});
+            JSONObject ignored = created.optJSONObject("ignored_fields");
+            if(ignored != null) {
+                Set<String> ignoredNames = new TreeSet<>();
+                for(Object key : postBody.keySet()) {
+                    if(ignored.containsKey(key)) { ignoredNames.add(key.toString()); }
+                }
+                if(!ignoredNames.isEmpty()) {
+                    logger.consoleWarning("Controller ignored launch fields: " + String.join(", ", ignoredNames)
+                        + "; check the template's prompt-on-launch policy");
+                }
+            }
             TowerJob job = new TowerJob(this);
             job.setJobId(created.getLong("id"));
             String resource = created.optString("url", "");
@@ -1222,7 +1238,6 @@ public class TowerConnector implements Serializable, AutoCloseable {
                                 while(keyIterator.hasNext()) {
                                     String key = keyIterator.next();
                                     String value = entry.getString(key);
-                                    jenkinsExports.put(key, value);
                                     statusArtifacts.put(key, value);
                                 }
                             }
@@ -1231,6 +1246,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     if(!responseObject.containsKey("failed")) {
                         throw new AnsibleTowerException("Tower job response did not contain a failed status");
                     }
+                    synchronized(this) { jenkinsExports.putAll(statusArtifacts); }
                     boolean failed = responseObject.getBoolean("failed");
                     completedJobFailures.put(jobID, failed);
                     getOutcome().observed(responseObject.optString("status", ""), true);
@@ -1399,7 +1415,37 @@ public class TowerConnector implements Serializable, AutoCloseable {
         }
     }
 
-    Vector<String> getLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
+    synchronized Vector<String> getLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
+        // A failed traversal delivers no output. Keep its cursors and exports uncommitted
+        // so retry can replay earlier siblings and pages that the caller never received.
+        HashMap<Long, Set<Long>> previousNodes = processedWorkflowNodeIds;
+        HashMap<Long, Long> previousJobs = logIdForJobs;
+        HashMap<String, Long> previousUpdates = logIdForUpdates;
+        HashMap<String, String> previousExports = jenkinsExports;
+        processedWorkflowNodeIds = new HashMap<>();
+        for(Map.Entry<Long, Set<Long>> entry : previousNodes.entrySet()) {
+            processedWorkflowNodeIds.put(entry.getKey(), new HashSet<>(entry.getValue()));
+        }
+        logIdForJobs = new HashMap<>(previousJobs);
+        logIdForUpdates = previousUpdates == null ? new HashMap<>() : new HashMap<>(previousUpdates);
+        jenkinsExports = new HashMap<>(previousExports);
+        try {
+            Vector<String> events = readLogEventsOnce(jobID, templateType);
+            // Keep the live map returned to existing Java/async callers intact.
+            previousExports.clear();
+            previousExports.putAll(jenkinsExports);
+            jenkinsExports = previousExports;
+            return events;
+        } catch(AnsibleTowerException | RuntimeException failure) {
+            processedWorkflowNodeIds = previousNodes;
+            logIdForJobs = previousJobs;
+            logIdForUpdates = previousUpdates;
+            jenkinsExports = previousExports;
+            throw failure;
+        }
+    }
+
+    private Vector<String> readLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
         Vector<String> events = new Vector<String>();
         checkTemplateType(templateType);
         if(templateType.equalsIgnoreCase(JOB_TEMPLATE_TYPE)) {
@@ -1416,6 +1462,13 @@ public class TowerConnector implements Serializable, AutoCloseable {
     private static String UNIFIED_JOB_TEMPLATE = "unified_job_template";
 
     private Vector<String> logWorkflowEvents(long jobID, boolean importWorkflowChildLogs) throws AnsibleTowerException {
+        return logWorkflowEvents(jobID, importWorkflowChildLogs, new HashSet<Long>());
+    }
+
+    private Vector<String> logWorkflowEvents(long jobID, boolean importWorkflowChildLogs, Set<Long> ancestors) throws AnsibleTowerException {
+        if(!ancestors.add(jobID)) {
+            throw new AnsibleTowerException("Cyclic workflow encountered while importing job output");
+        }
         Vector<String> events = new Vector<String>();
         Set<Long> processed = this.processedWorkflowNodeIds.get(jobID);
         if(processed == null) {
@@ -1455,32 +1508,29 @@ public class TowerConnector implements Serializable, AutoCloseable {
 
                     JSONObject summaryFields = anEvent.getJSONObject("summary_fields");
                     if(!summaryFields.containsKey("job")) { continue; }
-                    if(!summaryFields.containsKey(UNIFIED_JOB_TEMPLATE)) { continue; }
-
-                    JSONObject templateType = summaryFields.getJSONObject(UNIFIED_JOB_TEMPLATE);
-                    if(!templateType.containsKey(UNIFIED_JOB_TYPE)) { continue; }
-
+                    JSONObject templateType = summaryFields.optJSONObject(UNIFIED_JOB_TEMPLATE);
+                    if(templateType == null) { templateType = new JSONObject(); }
                     JSONObject job = summaryFields.getJSONObject("job");
-                    if(
-                            !job.containsKey("status") ||
-                            job.getString("status").equalsIgnoreCase("running") ||
-                            job.getString("status").equalsIgnoreCase("pending")
-                    ) {
+                    // Sliced children may have a job template but execute as a workflow job.
+                    String jobType = job.optString("type", templateType.optString(UNIFIED_JOB_TYPE, ""));
+                    if(!TERMINAL_JOB_STATUSES.contains(job.optString("status", "").toLowerCase(Locale.ROOT))) {
                         continue;
                     }
 
                     Vector<String> nodeEvents = new Vector<String>();
-                    nodeEvents.addAll(logLine(job.getString("name") +" => "+ job.getString("status") +" "+ this.getJobURL(job.getLong("id"), templateType.getString(UNIFIED_JOB_TYPE))));
+                    nodeEvents.addAll(logLine(job.getString("name") +" => "+ job.getString("status") +" "+ this.getJobURL(job.getLong("id"), jobType)));
 
                     if(importWorkflowChildLogs) {
-                        if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("job")) {
+                        if(jobType.equalsIgnoreCase("workflow_job") || jobType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)) {
+                            nodeEvents.addAll(logWorkflowEvents(job.getLong("id"), true, ancestors));
+                        } else if(jobType.equalsIgnoreCase("job")) {
                             nodeEvents.addAll(logJobEvents(job.getLong("id")));
-                        } else if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("project_update")) {
+                        } else if(jobType.equalsIgnoreCase("project_update")) {
                             nodeEvents.addAll(logProjectSync(job.getLong("id")));
-                        } else if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("inventory_update")) {
+                        } else if(jobType.equalsIgnoreCase("inventory_update")) {
                             nodeEvents.addAll(logInventorySync(job.getLong("id")));
                         } else {
-                            nodeEvents.addAll(logLine("Unknown job type in workflow: "+ templateType.getString(UNIFIED_JOB_TYPE)));
+                            nodeEvents.addAll(logLine("Unknown job type in workflow: "+ jobType));
                         }
                     }
                     nodeEvents.addAll(logLine(""));
@@ -1491,6 +1541,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
             }
             apiEndpoint = nextPage(responseObject);
         }
+        ancestors.remove(jobID);
         return events;
     }
 
@@ -1508,7 +1559,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
         return next;
     }
 
-    public Vector<String> logLine(String output) throws AnsibleTowerException {
+    public synchronized Vector<String> logLine(String output) throws AnsibleTowerException {
         Vector<String> return_lines = new Vector<String>();
         String[] lines = output.split("\\r\\n");
         for(String line : lines) {
@@ -1572,7 +1623,6 @@ public class TowerConnector implements Serializable, AutoCloseable {
                             events.addAll(logLine(event.getString("stdout")));
                         }
                     }
-                    this.logIdForUpdates.put(logKey, highestEventId);
                 }
                 apiURL = nextPage(responseObject);
             } else {
@@ -1580,7 +1630,34 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     + ", endpoint=" + buildEndpoint(apiURL), response);
             }
         }
+        this.logIdForUpdates.put(logKey, highestEventId);
         return events;
+    }
+
+    private void captureFailureMessage(long jobID, JSONObject event) {
+        String eventType = event.optString("event", "");
+        if(!"runner_on_failed".equals(eventType) && !"runner_on_unreachable".equals(eventType)) { return; }
+        JSONObject data = event.optJSONObject("event_data");
+        if(data == null || data.optBoolean("ignore_errors", false) || data.optBoolean("_ansible_no_log", false)) { return; }
+        JSONObject result = data.optJSONObject("res");
+        if(result == null || result.optBoolean("_ansible_no_log", false) || result.containsKey("censored")) { return; }
+        if(failureMessages == null) { failureMessages = new StringBuilder(); }
+        if(failureEventIds == null) { failureEventIds = new HashSet<String>(); }
+        if(failureMessages.length() >= MAX_FAILURE_MESSAGE_LENGTH) { return; }
+        String key = jobID + ":" + event.getLong("id");
+        if(failureEventIds.contains(key)) { return; }
+        String message = result.optString("stderr", "");
+        if(message.isBlank()) { message = result.optString("msg", ""); }
+        if(message.isBlank()) { message = result.optString("stdout", ""); }
+        if(message.isBlank()) { message = event.optString("stdout", ""); }
+        if(message.isBlank()) { return; }
+        failureEventIds.add(key);
+        String task = data.optString("task", "");
+        String host = data.optString("host", "");
+        String entry = (failureMessages.length() == 0 ? "" : "\n")
+            + (task.isBlank() ? "" : task + ": ") + (host.isBlank() ? "" : "[" + host + "] ") + removeColor(message);
+        int remaining = MAX_FAILURE_MESSAGE_LENGTH - failureMessages.length();
+        failureMessages.append(entry, 0, Math.min(entry.length(), remaining));
     }
 
     private Vector<String> logJobEvents(long jobID) throws AnsibleTowerException {
@@ -1607,6 +1684,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     for (Object anEvent : responseObject.getJSONArray("results")) {
                         JSONObject eventObject = (JSONObject) anEvent;
                         long eventId = eventObject.getLong("id");
+                        captureFailureMessage(jobID, eventObject);
                         String stdOut = eventObject.getString("stdout");
                         if(this.getFullLogs) {
                             try {

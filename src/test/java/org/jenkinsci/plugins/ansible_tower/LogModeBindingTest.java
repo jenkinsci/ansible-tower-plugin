@@ -27,7 +27,7 @@ class LogModeBindingTest {
         var seed=j.createFreeStyleProject();
         var dsl = new javaposse.jobdsl.plugin.ExecuteDslScripts();
         dsl.setUseScriptText(true);
-        dsl.setScriptText("job('generated-boolean') { steps { ansibleTower { towerServer('tower'); jobTemplate('deploy'); importTowerLogs(true) } } }\n"
+        dsl.setScriptText("job('generated-boolean') { steps { ansibleTower { towerServer('tower'); jobTemplate('deploy'); connectTimeoutSeconds(2); connectionPoolTimeoutSeconds(3); readTimeoutSeconds(4); importTowerLogs(true) } } }\n"
                 + "job('generated-string') { steps { ansibleTower { towerServer('tower'); jobTemplate('deploy'); importTowerLogs('full') } } }\n"
                 + "job('generated-default') { steps { ansibleTower { towerServer('tower'); jobTemplate('deploy') } } }");
         seed.getBuildersList().add(dsl);
@@ -56,6 +56,12 @@ class LogModeBindingTest {
             for(int i=0;i<names.length;i++) {
                 var generated=j.jenkins.getItemByFullName(names[i],hudson.model.FreeStyleProject.class);
                 assertEquals(modes[i],generated.getBuildersList().get(AnsibleTower.class).getImportTowerLogs());
+                if(i == 0) {
+                    var step = generated.getBuildersList().get(AnsibleTower.class);
+                    assertEquals(2, step.getConnectTimeoutSeconds());
+                    assertEquals(3, step.getConnectionPoolTimeoutSeconds());
+                    assertEquals(4, step.getReadTimeoutSeconds());
+                }
                 j.buildAndAssertSuccess(generated);
             }
         } finally {server.stop(0);}

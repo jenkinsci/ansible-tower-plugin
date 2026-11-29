@@ -328,6 +328,10 @@ public class AnsibleTowerRunner {
                 envVars.put(entrySet.getKey(), entrySet.getValue());
                 towerResults.put(entrySet.getKey(), entrySet.getValue());
             }
+            // Captured failure metadata takes precedence over controller exports.
+            String failureMessage = wasSuccessful ? "" : this.myJob.getFailureMessage();
+            towerResults.put("JOB_FAILURE_MESSAGE", failureMessage);
+            envVars.put("TOWER_JOB_FAILURE_MESSAGE", failureMessage);
             if (envVars.size() != 0) {
                 Plugin envInjectPlugin = Jenkins.getInstance() != null ? Jenkins.getInstance().getPlugin("envinject") : null;
                 if (envInjectPlugin != null) {
