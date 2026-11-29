@@ -11,6 +11,26 @@ import org.junit.jupiter.api.Test;
 
 class WorkflowRetryTest {
     @Test
+    void cyclicWorkflowFailsWithoutCommittingVisitedNodes() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/", e -> {
+            String body = e.getRequestURI().getPath().endsWith("ping/")
+                ? "{\"version\":\"3.8.0\"}" : page(node(1, 7, "workflow_job"), null);
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8); e.sendResponseHeaders(200, bytes.length);
+            try(var output = e.getResponseBody()) { output.write(bytes); }
+        }); server.start();
+        try(TowerConnector connector = new TowerConnector("http://127.0.0.1:" + server.getAddress().getPort(),
+                null, null, "token", false, false)) {
+            connector.setGetWorkflowChildLogs(true);
+            for(int attempt = 0; attempt < 2; attempt++) {
+                var failure = assertThrows(org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerException.class,
+                    () -> connector.getLogEventsOnce(7, "workflow"));
+                assertTrue(failure.getMessage().contains("Cyclic workflow"));
+            }
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void retriesRetainEarlierOutputAcrossNestedChildrenAndPages() throws Exception {
         for(boolean nested : new boolean[] {false, true}) {
             for(boolean paginated : new boolean[] {false, true}) {

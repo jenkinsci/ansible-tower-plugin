@@ -77,6 +77,9 @@ class PerStepTimeoutTest {
         try(Fixture fixture = new Fixture(j)) {
             var defaults = j.createFreeStyleProject();
             defaults.getBuildersList().add((Builder) new DescribableModel<>(AnsibleTower.class).instantiate(arguments(AnsibleTower.class)));
+            defaults = j.configRoundtrip(defaults);
+            assertNull(defaults.getBuildersList().get(AnsibleTower.class).getReadTimeoutSeconds(),
+                "Saving an older job must preserve installation inheritance");
             var failed = j.buildAndAssertStatus(Result.FAILURE, defaults);
             j.assertLogContains("outcome is unknown", failed);
             var override = j.createFreeStyleProject(); var values = arguments(AnsibleTower.class); values.put("readTimeoutSeconds", 3);

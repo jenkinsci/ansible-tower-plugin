@@ -69,6 +69,7 @@ class JobFailureMessageTest {
             pipeline.setDefinition(new org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition(
                 "node { def tower = ansibleTower(towerServer:'tower', jobTemplate:'12', jobType:'run', "
                 + "towerLogLevel:'vars', throwExceptionWhenFail:false); "
+                + "sleep 1; "
                 + "assert tower.JOB_RESULT == 'FAILED'; "
                 + "assert tower['JOB_FAILURE_MESSAGE'] == 'Deploy: [host1] pipeline failure'; "
                 + "assert tower.getProperty('JOB_FAILURE_MESSAGE') == tower.JOB_FAILURE_MESSAGE; "
