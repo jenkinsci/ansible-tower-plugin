@@ -941,6 +941,17 @@ public class TowerConnector implements Serializable, AutoCloseable {
             }
 
             if (responseObject.containsKey("id")) {
+                JSONObject ignored = responseObject.optJSONObject("ignored_fields");
+                if(ignored != null) {
+                    Set<String> ignoredNames = new TreeSet<>();
+                    for(Object key : postBody.keySet()) {
+                        if(ignored.containsKey(key)) { ignoredNames.add(key.toString()); }
+                    }
+                    if(!ignoredNames.isEmpty()) {
+                        logger.consoleWarning("Controller ignored launch fields: " + String.join(", ", ignoredNames)
+                            + "; check the template's prompt-on-launch policy");
+                    }
+                }
                 TowerJob launchedJob = new TowerJob(this);
                 launchedJob.setJobId(responseObject.getLong("id"));
                 // A sliced job template launches a workflow, regardless of the template endpoint used.

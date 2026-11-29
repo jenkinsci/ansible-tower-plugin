@@ -236,6 +236,12 @@ echo "AAP result: ${result}"
 
 The controller template must permit prompting for any launch-time overrides you provide, such as inventory, credential, variables, tags, limit, job type, or SCM branch.
 
+For legacy Tower 3.3 workflows, `ask_variables_on_launch` may need to be enabled
+through the controller API and checked again after editing the workflow. The plugin
+sends the supplied variables but does not change shared template configuration.
+If the launch response reports ignored fields, Jenkins prints their names without
+their values; enable the appropriate prompt policy or upgrade the affected controller.
+
 ### Output import modes
 
 | `towerLogLevel` | Behavior |
