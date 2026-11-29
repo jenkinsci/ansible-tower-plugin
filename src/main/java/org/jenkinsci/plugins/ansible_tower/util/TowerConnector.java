@@ -31,8 +31,11 @@ import org.apache.http.HttpResponse;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.HttpEntity;
+import org.apache.http.HttpRequest;
 import org.apache.http.impl.client.DefaultHttpClient;
+import org.apache.http.impl.client.DefaultHttpRequestRetryHandler;
 import org.apache.http.impl.conn.PoolingClientConnectionManager;
+import org.apache.http.protocol.HttpCoreContext;
 
 import org.apache.http.params.BasicHttpParams;
 import org.apache.http.params.HttpParams;
@@ -177,6 +180,18 @@ public class TowerConnector implements Serializable, AutoCloseable {
             connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
             readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
         httpClient = new DefaultHttpClient(new PoolingClientConnectionManager(), params);
+        DefaultHttpRequestRetryHandler defaultRetries = new DefaultHttpRequestRetryHandler();
+        httpClient.setHttpRequestRetryHandler((failure, attempt, context) -> {
+            Object current = context.getAttribute(HttpCoreContext.HTTP_REQUEST);
+            if(current instanceof HttpRequest) {
+                HttpRequest request = (HttpRequest) current;
+                if("POST".equalsIgnoreCase(request.getRequestLine().getMethod())
+                        && isOutcomeUncertainEndpoint(request.getRequestLine().getUri())) {
+                    return false;
+                }
+            }
+            return defaultRetries.retryRequest(failure, attempt, context);
+        });
         return httpClient;
     }
 

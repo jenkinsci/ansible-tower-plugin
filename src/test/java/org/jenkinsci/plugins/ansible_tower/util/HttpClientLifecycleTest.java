@@ -19,6 +19,24 @@ import org.junit.jupiter.api.Test;
 
 class HttpClientLifecycleTest {
     @Test
+    void launchAndSyncPostsCannotBeRetriedEvenBeforeTheLibraryMarksThemSent() throws Exception {
+        try(Fixture f = new Fixture(); TowerConnector c = f.connector(TowerHttpTimeouts.DEFAULTS)) {
+            var retry = client(c).getHttpRequestRetryHandler();
+            var context = new org.apache.http.protocol.BasicHttpContext();
+            context.setAttribute(org.apache.http.protocol.HttpCoreContext.HTTP_REQ_SENT, false);
+            for(String endpoint : new String[] {"/api/v2/job_templates/12/launch/",
+                    "/api/controller/v2/workflow_job_templates/12/launch/", "/api/v2/projects/12/update/"}) {
+                context.setAttribute(org.apache.http.protocol.HttpCoreContext.HTTP_REQUEST,
+                    new org.apache.http.client.methods.HttpPost(endpoint));
+                assertFalse(retry.retryRequest(new org.apache.http.NoHttpResponseException("connection closed"), 1, context));
+            }
+            context.setAttribute(org.apache.http.protocol.HttpCoreContext.HTTP_REQUEST,
+                new org.apache.http.client.methods.HttpGet("/api/v2/jobs/42/"));
+            assertTrue(retry.retryRequest(new org.apache.http.NoHttpResponseException("connection closed"), 1, context));
+        }
+    }
+
+    @Test
     void constructorFailureClosesTheClientBeforeItCanBeReturnedToACaller() throws Exception {
         java.util.concurrent.atomic.AtomicReference<PoolingClientConnectionManager> opened =
             new java.util.concurrent.atomic.AtomicReference<>();
