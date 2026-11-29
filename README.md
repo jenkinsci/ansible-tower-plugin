@@ -405,15 +405,19 @@ response delayed by 69 seconds, even when its request budget is 120 seconds.
 
 Launch/sync POSTs are never automatically repeated. If a successful response has a
 usable execution ID, monitoring uses that ID. If its body is unavailable but its
-`Location` header identifies a resource on the same controller, the plugin can recover
-that identity and confirm it through GET. No matching ID/Location means the launch
+`Location` header identifies an expected resource on the same controller, the plugin
+retains its handle before subsequent status/metadata reads. No matching ID/Location means the launch
 outcome remains unknown; the plugin does not adopt the latest job or change template
-prompt policy. A read failure after launch does not trigger cancellation or relaunch.
+prompt policy. A transport failure alone does not trigger cancellation or relaunch.
+User interruption triggers best-effort cancellation of a known accepted execution,
+including when its identity was recovered while receiving the launch response.
 
 HTTP connections are reused within a connector and closed at operation boundaries.
 In-flight requests and retry waits respond to interruption. Cancellation has a separate
-maximum 10-second budget; a cancel request acknowledgement is not a terminal job result.
-Remote token cleanup after a failed request cannot extend its exhausted deadline.
+maximum 10-second budget shared by cancel requests and temporary OAuth token cleanup;
+a cancel request acknowledgement is not a terminal job result. Cleanup skips remote
+deletion after deadline expiry and always closes local transport. Another close does
+not retry failed token deletion with a fresh deadline.
 
 ## Returned values
 

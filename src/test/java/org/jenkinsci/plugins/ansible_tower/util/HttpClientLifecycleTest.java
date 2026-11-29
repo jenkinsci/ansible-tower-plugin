@@ -19,6 +19,42 @@ import org.junit.jupiter.api.Test;
 
 class HttpClientLifecycleTest {
     @Test
+    void failedCancellationCleanupClosesTransportAndCannotRepeatTokenDeletion() throws Exception {
+        for(String api : new String[] {"/api/v2", "/api/controller/v2"}) {
+            try(Fixture f = new Fixture()) {
+                AtomicInteger cancels = new AtomicInteger(), deletes = new AtomicInteger();
+                f.server.createContext("/api/o/", e -> { e.sendResponseHeaders(200, -1); e.close(); });
+                if(api.contains("controller")) {
+                    f.server.createContext(api + "/ping/", e -> respond(e, 200, "{\"version\":\"4.8.12\"}"));
+                }
+                String tokenEndpoint = api.contains("controller") ? "/api/gateway/v1/tokens/" : api + "/tokens/";
+                f.server.createContext(tokenEndpoint, e -> {
+                    if(e.getRequestMethod().equals("POST")) { respond(e, 201, "{\"id\":44,\"token\":\"fixture-token\"}"); }
+                    else { deletes.incrementAndGet(); respond(e, 503, "{}"); }
+                });
+                f.server.createContext(api + "/jobs/", e -> respond(e, 200, "{}"));
+                f.server.createContext(api + "/jobs/99/cancel/", e -> {
+                    if(e.getRequestMethod().equals("POST")) { cancels.incrementAndGet(); respond(e, 202, "{}"); }
+                    else { respond(e, 200, "{\"can_cancel\":" + (cancels.get() == 0) + "}"); }
+                });
+                try(TowerConnector c = new TowerConnector("http://127.0.0.1:" + f.server.getAddress().getPort(),
+                        "fixture-user", "fixture-password", null, false, false, api, TowerHttpTimeouts.DEFAULTS)) {
+                    c.makeRequest(TowerConnector.GET, "jobs/", null, false);
+                    PoolingClientConnectionManager pool = (PoolingClientConnectionManager) client(c).getConnectionManager();
+                    c.cancelJob(99, "job");
+                    assertEquals(1, cancels.get());
+                    assertEquals(1, deletes.get());
+                    assertEquals(0, pool.getTotalStats().getAvailable());
+                    assertEquals(0, pool.getTotalStats().getLeased());
+                    c.releaseToken();
+                    assertEquals(1, deletes.get(), "Closing again cannot restart failed cleanup: " + api);
+                }
+                assertEquals(1, deletes.get());
+            }
+        }
+    }
+
+    @Test
     void launchAndSyncPostsCannotBeRetriedEvenBeforeTheLibraryMarksThemSent() throws Exception {
         try(Fixture f = new Fixture(); TowerConnector c = f.connector(TowerHttpTimeouts.DEFAULTS)) {
             var retry = client(c).getHttpRequestRetryHandler();

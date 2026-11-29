@@ -18,6 +18,8 @@ workflow log traversal or task-failure-message features. GET log policy is outsi
 | Honor backpressure and bound retries | Jitter growth and Retry-After seconds/date/overflow tests |
 | Stop on user cancellation | In-flight interruption test and scoped cancellation deadline |
 | Cancel an accepted execution when status I/O or retry sleep is interrupted | InterruptedExecutionTest: job, workflow and project sync; exact cancel POST count, restored interrupt flag, cancellation rejection/deadline |
+| Retain cancellation ownership while accepted identity becomes a handle | AcceptedExecutionLifecycleTest: interrupted launch bodies/first reads for jobs, workflows and syncs, including async launch handoff |
+| Bound cancellation and OAuth cleanup by one deadline | CancellationCleanupTest: username/password, slow DELETE, delayed cancel and exhausted budget; HttpClientLifecycleTest: legacy/Gateway cleanup failure closes the pool without another DELETE |
 | Keep unreadable accepted mutations distinct from requests never dispatched | MutationResponseTest: truncated/malformed chunked launch/sync responses; AdaptiveTransportTest: interruption before dispatch versus during an accepted response |
 | Preserve existing defaults and overrides | Per-step binding, config round trips, installation and serialization tests |
 | Close HTTP resources on error/success | Real pool lease, response-body failure, reopen and constructor-failure tests |
@@ -37,9 +39,10 @@ when no response identity exists. No inferred exactly-once guarantee, automatic 
 repetition, latest-job matching or hidden template PATCH is introduced. Native AAP
 idempotency remains unverified and unused.
 
-A trusted Created/Accepted Location can retain the execution ID even if its body used
-the full deadline. Monitoring that accepted execution is a subsequent read operation,
-not a repeat launch. Location is constrained to the configured origin and expected
+A trusted Created/Accepted Location retains the execution ID without a confirmation GET
+before the handle is created, including when body reception is interrupted. Monitoring
+that accepted execution is a subsequent read operation, not a repeat launch. Project sync
+loads missing related metadata on first use, after its handle exists. Location is constrained to the configured origin and expected
 resource family; redirects are not followed. Gateway header behavior must still be
 verified on the particular deployment before claiming universal AAP compatibility.
 
@@ -52,6 +55,10 @@ including when HTTP aborts or retry sleep surface as AnsibleTowerException. The 
 temporarily clears the interrupt flag for cancellation's separate bounded request window
 and restores both the flag and INTERRUPTED metadata even if cancellation fails. A cancel
 acknowledgement still does not establish a terminal canceled execution status.
+The same ownership applies between launch acceptance and async handoff. The connector
+owns cancel and OAuth deletion in one window of at most ten seconds; cleanup uses only
+the remaining time and skips remote I/O after expiry/interruption. It always closes local
+transport and discards local temporary-token state, so another close cannot restart DELETE.
 
 Mutation certainty is recorded at the transport boundary, independently of retry
 classification. Missing responses and unreadable accepted bodies, including malformed

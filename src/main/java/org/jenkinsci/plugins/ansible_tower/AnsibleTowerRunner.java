@@ -290,6 +290,7 @@ public class AnsibleTowerRunner {
             towerResults.put("JOB_URL", jobURL);
             currentOutcome.setResourceUrl(jobURL);
 
+            if (Thread.currentThread().isInterrupted()) { return this.cancelJob(logger); }
             if (async) {
                 towerResults.put("job", this.myJob);
                 towerResults.put("LOG_IMPORT_RESULT", JobPollingCoordinator.LOG_IMPORT_DEFERRED);
@@ -479,6 +480,7 @@ public class AnsibleTowerRunner {
             towerResults.put("SYNC_URL", syncURL);
             currentOutcome.setResourceUrl(syncURL);
 
+            if (Thread.currentThread().isInterrupted()) { return this.cancelProjectSync(logger, projectSync); }
             // If we are async, we can just return the project sync object
             if (async) {
                 towerResults.put("sync", projectSync);

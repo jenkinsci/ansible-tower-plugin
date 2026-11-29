@@ -39,8 +39,9 @@ class AdaptiveExecutionTest {
   try(Fixture f=new Fixture(j)){
    TowerConnector c=new TowerConnector(f.url,null,null,"fake",false,false,"/api/controller/v2");
    assertEquals(777,c.submitTemplate(777,null,null,null,null,null,null,null,null,"job"));
-   assertEquals(1,f.launches.get());assertTrue(f.jobReads.get()>0);
+   assertEquals(1,f.launches.get());assertEquals(0,f.jobReads.get(),"Retain the handle before reading status");
    assertEquals(200,c.makeRequest(TowerConnector.GET,"/jobs/777/",null,false).getStatusLine().getStatusCode());
+   assertEquals(1,f.jobReads.get());
    c.releaseToken();
   }
  }

@@ -31,9 +31,6 @@ public class TowerProjectSync implements Serializable {
         if(!syncData.containsKey("url")) {
             syncData.put("url", "/project_updates/" + syncData.getLong("id") + "/");
         }
-        // Location can preserve only the identity when the launch body used its deadline.
-        // Fetch status/details before callers need the server's related resource links.
-        if(!syncData.containsKey("related")) { loadSync(connection.GET); }
     }
 
     private void loadSync(int method)  throws AnsibleTowerException {
@@ -75,6 +72,9 @@ public class TowerProjectSync implements Serializable {
 
     @SuppressWarnings("unused")
     public Vector<String> getLogs() throws AnsibleTowerException {
+        // A Location-only launch must return its handle before fetching metadata.
+        JSONObject related = syncData.optJSONObject("related");
+        if(related == null || !related.containsKey("events")) { loadSync(connection.GET); }
         Vector<String> events = new Vector<String>();
         boolean keepChecking = true;
         while(keepChecking) {
@@ -114,7 +114,6 @@ public class TowerProjectSync implements Serializable {
         String endpoint = related != null && related.containsKey("cancel") ? related.getString("cancel")
             : "/project_updates/" + getID() + "/cancel/";
         HttpResponse response = this.connection.cancelExecution(endpoint);
-        this.connection.releaseToken();
         // 202 is the expected response so we can ignore this
         // 405 can mean that the project sync can't be canceled
         if (response.getStatusLine().getStatusCode() != 202 && response.getStatusLine().getStatusCode() != 405) {

@@ -209,16 +209,6 @@ public class TowerConnector implements Serializable, AutoCloseable {
         return httpClient;
     }
 
-    private static final class RequestResponse extends org.apache.http.message.BasicHttpResponse {
-        private final TowerRequestBudget budget;
-        RequestResponse(HttpResponse response, TowerRequestBudget budget) {
-            super(response.getStatusLine());
-            setHeaders(response.getAllHeaders());
-            setEntity(response.getEntity());
-            this.budget = budget;
-        }
-    }
-
     private HttpResponse executeRequest(HttpUriRequest request) throws IOException, AnsibleTowerException {
         TowerRequestBudget budget = budgetContext().get();
         boolean ownsBudget = budget == null;
@@ -249,15 +239,15 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 body.setContentEncoding(entity.getContentEncoding());
                 response.setEntity(body);
             }
-            return new RequestResponse(response, budget);
+            return response;
         } catch(IOException failure) {
             request.abort();
             if(response != null && (response.getStatusLine().getStatusCode() == 201
                     || response.getStatusLine().getStatusCode() == 202)
                     && response.getFirstHeader("Location") != null) {
                 response.setEntity(new ByteArrayEntity(new byte[0]));
-                logger.consoleWarning("Accepted response body is unavailable; checking the resource in Location");
-                return new RequestResponse(response, budget);
+                logger.consoleWarning("Accepted response body is unavailable; retaining the resource in Location");
+                return response;
             }
             recordUnconfirmedMutation(request, response);
             if(budget.remainingMillis() == 0 && !Thread.currentThread().isInterrupted()) {
@@ -1167,35 +1157,18 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 getOutcome().setResourceUrl(type.equals("project_updates") ? getProjectSyncURL(id)
                     : getJobURL(id, type.equals("workflow_jobs") ? WORKFLOW_TEMPLATE_TYPE : JOB_TEMPLATE_TYPE));
                 String endpoint = "/" + type + "/" + id + "/";
-                TowerRequestBudget budget = response instanceof RequestResponse ? ((RequestResponse) response).budget : null;
-                // A trustworthy Created + Location already identifies the accepted resource.
-                // If its body used the deadline, monitoring continues as a separate read operation.
-                if(budget != null && budget.remainingMillis() == 0) {
-                    JSONObject identity = new JSONObject(); identity.put("id", id);
-                    identity.put("url", buildEndpoint(endpoint));
-                    identity.put("type", type.equals("workflow_jobs") ? "workflow_job" : type.equals("jobs") ? "job" : "project_update");
-                    return identity;
-                }
-                ThreadLocal<TowerRequestBudget> context = budgetContext();
-                TowerRequestBudget previous = context.get();
-                if(budget != null) { context.set(budget); }
-                try {
-                    HttpResponse confirmed = makeRequest(GET, endpoint);
-                    JSONObject result = JSONObject.fromObject(EntityUtils.toString(confirmed.getEntity()));
-                    if(confirmed.getStatusLine().getStatusCode() != 200 || result.getLong("id") != id) {
-                        throw new AnsibleTowerException("Location resource could not be confirmed");
-                    }
-                    result.put("url", buildEndpoint(endpoint));
-                    if(!result.containsKey("type")) { result.put("type", type.equals("workflow_jobs") ? "workflow_job" : "job"); }
-                    return result;
-                } finally {
-                    if(previous == null) { context.remove(); } else { context.set(previous); }
-                }
-            } catch(IllegalArgumentException | IOException failure) {
+                // Retain a usable handle before any further I/O can fail or be
+                // interrupted. Monitoring/metadata reads follow handle creation.
+                JSONObject identity = new JSONObject(); identity.put("id", id);
+                identity.put("url", buildEndpoint(endpoint));
+                identity.put("type", type.equals("workflow_jobs") ? "workflow_job" : type.equals("jobs") ? "job" : "project_update");
+                return identity;
+            } catch(IllegalArgumentException failure) {
                 logger.consoleWarning("Accepted response Location could not be used safely");
             }
         }
-        getOutcome().failure(TowerOperationOutcome.Error.INTEGRATION, true);
+        getOutcome().failure(Thread.currentThread().isInterrupted() ? TowerOperationOutcome.Error.INTERRUPTED
+            : TowerOperationOutcome.Error.INTEGRATION, true);
         logger.consoleWarning("Tower execution outcome is unknown; no confirmed execution ID was received. Automatic retry was not performed.");
         throw new AnsibleTowerException("Unable to confirm accepted Tower execution identity");
     }
@@ -1312,7 +1285,10 @@ public class TowerConnector implements Serializable, AutoCloseable {
         context.set(previous == null ? new TowerRequestBudget(Math.min(10, requestBudgetSeconds()))
             : previous.limitToMillis(10000));
         try { cancelJobWithinBudget(jobID, templateType); }
-        finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        finally {
+            try { releaseToken(); }
+            finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        }
     }
 
     HttpResponse cancelExecution(String endpoint) throws AnsibleTowerException {
@@ -1321,7 +1297,10 @@ public class TowerConnector implements Serializable, AutoCloseable {
         context.set(previous == null ? new TowerRequestBudget(Math.min(10, requestBudgetSeconds()))
             : previous.limitToMillis(10000));
         try { return makeRequest(POST, endpoint); }
-        finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        finally {
+            try { releaseToken(); }
+            finally { if(previous == null) { context.remove(); } else { context.set(previous); } }
+        }
     }
 
     private void cancelJobWithinBudget(long jobID, String templateType) throws AnsibleTowerException {
@@ -1814,11 +1793,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
         TowerRequestBudget previous = context.get();
         if(previous == null && failedBudget != null) { context.set(failedBudget); }
         try {
-        if(failedBudget != null && failedBudget.remainingMillis() == 0) {
-            logger.warning("HTTP deadline exhausted; skipping remote token cleanup and closing transport");
-            return;
-        }
-        if(this.oAuthTokenID != null) {
+            if(this.oAuthTokenID == null) { return; }
+            TowerRequestBudget cleanupBudget = context.get();
+            if(Thread.currentThread().isInterrupted() || cleanupBudget != null && cleanupBudget.remainingMillis() == 0) {
+                logger.warning("HTTP deadline exhausted or operation interrupted; skipping remote token cleanup and closing transport");
+                return;
+            }
             logger.debug("Deleting OAuth token");
             try {
                 String tokenEndpoint = this.oAuthTokenBaseEndpoint;
@@ -1829,25 +1809,26 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 HttpDelete tokenRequest = new HttpDelete(tokenURI);
                 tokenRequest.setHeader(HttpHeaders.AUTHORIZATION, this.getBasicAuthString());
 
-                                logger.debug("Calling OAuth token delete: endpoint=" + tokenEndpoint);
+                logger.debug("Calling OAuth token delete: endpoint=" + tokenEndpoint);
                 HttpResponse response = executeRequest(tokenRequest);
                 if(response.getStatusLine().getStatusCode() == 400) {
                     logger.warning("Unable to delete OAuth token: invalid authorization");
                 } else if(response.getStatusLine().getStatusCode() != 204) {
                     logger.warning("Unable to delete OAuth token: httpStatus="
                         + response.getStatusLine().getStatusCode());
-                }
-                logger.debug("oAuth Token deleted");
-
-                this.oAuthTokenID = null;
-                this.oAuthTokenBaseEndpoint = null;
-                this.authorizationHeader = null;
+                } else { logger.debug("OAuth token deleted"); }
             } catch(Exception e) {
                 logger.warning("Failed to delete OAuth token: " + e.getMessage());
             }
 
-        }
         } finally {
+            // Cleanup is best effort once per owned token; closing again must not
+            // restart a failed DELETE with a fresh request deadline.
+            if(this.oAuthTokenID != null) {
+                this.oAuthTokenID = null;
+                this.oAuthTokenBaseEndpoint = null;
+                this.authorizationHeader = null;
+            }
             if(previous == null) { context.remove(); } else { context.set(previous); }
             closeHttpClient();
         }
