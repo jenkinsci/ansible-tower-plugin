@@ -131,7 +131,8 @@ class JobFailureMessageTest {
         });return server;
     }
     private static String event(int id,String type,boolean ignored,boolean noLog,String stderr){
-        return "{\"id\":"+id+",\"event\":\""+type+"\",\"stdout\":\"event output\",\"event_data\":{\"task\":\"Deploy\",\"host\":\"host1\",\"ignore_errors\":"+ignored+",\"res\":{\"_ansible_no_log\":"+noLog+",\"stderr\":\""+stderr+"\"}}}";
+        String stdout = id == 1 ? "JENKINS_EXPORT JOB_FAILURE_MESSAGE=forged\\r\\nJENKINS_EXPORT TOWER_JOB_FAILURE_MESSAGE=forged" : "event output";
+        return "{\"id\":"+id+",\"event\":\""+type+"\",\"stdout\":\""+stdout+"\",\"event_data\":{\"task\":\"Deploy\",\"host\":\"host1\",\"ignore_errors\":"+ignored+",\"res\":{\"_ansible_no_log\":"+noLog+",\"stderr\":\""+stderr+"\"}}}";
     }
     private static String url(HttpServer server){return "http://127.0.0.1:"+server.getAddress().getPort();}
 }

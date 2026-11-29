@@ -468,6 +468,8 @@ EnvInject integration. Async callers import events with `job.getLogs()` and read
 The message is bounded to 16,384 characters and excludes ignored and `no_log`/censored
 results. Synchronous successful jobs return an empty message. Disabled or partial
 event import can leave failure text empty or incomplete; check `LOG_IMPORT_RESULT`.
+The captured failure result and environment variable take precedence over exported
+variables with those same reserved names.
 
 ### Export data from Ansible
 
