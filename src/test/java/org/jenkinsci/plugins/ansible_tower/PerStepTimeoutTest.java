@@ -90,6 +90,30 @@ class PerStepTimeoutTest {
         }
     }
 
+    @Test void jobDslProjectOperationsAndNullPipelineLogFlagUseSafeDefaults(JenkinsRule j) throws Exception {
+        try(Fixture fixture = new Fixture(j)) {
+            var seed = j.createFreeStyleProject();
+            var dsl = new javaposse.jobdsl.plugin.ExecuteDslScripts();
+            dsl.setUseScriptText(true);
+            dsl.setScriptText(
+                "job('sync-defaults') { steps { ansibleTowerProjectSyncFreestyle { towerServer('tower'); project('12'); readTimeoutSeconds(3) } } }\n"
+                + "job('revision-defaults') { steps { ansibleTowerProjectRevisionFreestyle { towerServer('tower'); project('12'); revision('main'); readTimeoutSeconds(3) } } }");
+            seed.getBuildersList().add(dsl);
+            j.buildAndAssertSuccess(seed);
+            for(String name : List.of("sync-defaults", "revision-defaults")) {
+                j.buildAndAssertSuccess(j.jenkins.getItemByFullName(name, FreeStyleProject.class));
+            }
+            WorkflowJob pipeline = j.createProject(WorkflowJob.class, "null-log-mode");
+            pipeline.setDefinition(new CpsFlowDefinition("node { def result = ansibleTower(towerServer:'tower', "
+                + "jobTemplate:'12', jobType:'run', importTowerLogs:null, readTimeoutSeconds:3); "
+                + "assert result.JOB_RESULT == 'SUCCESS' }", true));
+            j.buildAndAssertSuccess(pipeline);
+            assertEquals(1, fixture.launches.get());
+            assertEquals(1, fixture.syncs.get());
+            assertEquals(1, fixture.revisions.get());
+        }
+    }
+
     private static Map<String,Object> arguments(Class<?> type) {
         Map<String,Object> values = new HashMap<>();
         values.put("towerServer", "tower"); values.put("towerCredentialsId", ""); values.put("verbose", false);

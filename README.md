@@ -59,11 +59,6 @@ Each configured installation has the following fields:
 
 Use **Test Connection** to verify the URL, API path, TLS certificate, and credential.
 
-For AAP requests delayed by controller queueing, administrators can temporarily increase
-**HTTP Read Timeout (seconds)** to, for example, `120` while tuning controller capacity.
-Existing installations retain the 30-second default. A launch with an unknown outcome
-still fails with diagnostics and is never automatically retried.
-
 ### AAP 2.5+
 
 Configure an AAP gateway/controller installation as follows:
@@ -242,6 +237,12 @@ echo "AAP result: ${result}"
 
 The controller template must permit prompting for any launch-time overrides you provide, such as inventory, credential, variables, tags, limit, job type, or SCM branch.
 
+For legacy Tower 3.3 workflows, `ask_variables_on_launch` may need to be enabled
+through the controller API and checked again after editing the workflow. The plugin
+sends the supplied variables but does not change shared template configuration.
+If the launch response reports ignored fields, Jenkins prints their names without
+their values; enable the appropriate prompt policy or upgrade the affected controller.
+
 ### Output import modes
 
 | `towerLogLevel` | Behavior |
@@ -252,6 +253,11 @@ The controller template must permit prompting for any launch-time overrides you 
 | `vars` | Process exported variables without printing controller output. |
 
 The legacy Boolean `importTowerLogs` option remains supported for compatibility, but new Pipeline code should use `towerLogLevel`.
+
+Sliced job templates can launch workflow jobs. The plugin uses the launched resource
+type for monitoring, cancellation, output links, and async handles. Workflow output
+import includes nested workflows and slices. Failed imports retain their unread
+output for retry, including earlier children and pages of the same traversal.
 
 ## Project operations
 
@@ -432,6 +438,7 @@ Synchronous job results are returned as a `java.util.Properties` object containi
 | `OPERATION_STATE` | Every returned operation result | `NOT_LAUNCHED`, `ACCEPTED`, `COMPLETED`, or `UNKNOWN`. |
 | `ERROR_TYPE` | Every returned operation result | `NONE`, `TRANSPORT`, `HTTP`, `AUTH`, `VALIDATION`, `INTEGRATION`, or `INTERRUPTED`. |
 | `AAP_STATUS` / `LAST_STATUS_AT` | Last successful status observation | Raw AAP status and UTC observation time; empty when not observed. |
+| `JOB_FAILURE_MESSAGE` | Synchronous execution | Captured failed task text, or an empty string. Requires event import. |
 | Exported keys | After export processing | Values produced through `JENKINS_EXPORT`; system outcome fields are reserved. |
 
 `JOB_RESULT` reflects only the final AAP job result. Event import is best-effort: if AAP
@@ -452,11 +459,36 @@ Automatic recovery across a Jenkins restart is not provided by this change. Asyn
 handles preserve timeout configuration, but this does not certify credential restoration
 or every restart/resume scenario.
 
-Groovy property access such as `result.JOB_ID`, `result['JOB_ID']`, or
-`result.get('JOB_ID')` can resolve to `java.util.Dictionary.get(Object)` and be
-rejected by Jenkins Pipeline Sandbox. Print the complete result, or have an
-administrator review and approve that signature under **Manage Jenkins →
-In-process Script Approval**.
+Pipeline operations return a `Properties`-compatible result whose read methods
+are allowed in the default sandbox: `result.JOB_ID`, `result['JOB_ID']`, and
+`result.getProperty('JOB_ID')`. This permission applies only to the plugin's result
+type; it does not require approving access to arbitrary `Dictionary` objects.
+
+### Accessing a failed task's message
+
+Enable event import (`towerLogLevel: 'true'`, `'full'`, or `'vars'`) to capture task
+stderr, falling back to its message/stdout. Use `'vars'` to collect events without
+printing them. Set `throwExceptionWhenFail: false` to receive a failed job's result:
+
+```groovy
+def tower = ansibleTower(
+    towerServer: 'tower', towerCredentialsId: '', jobTemplate: 'deploy', jobType: 'run',
+    towerLogLevel: 'vars', throwExceptionWhenFail: false
+)
+if (tower.JOB_RESULT == 'FAILED') {
+    echo tower.JOB_FAILURE_MESSAGE
+}
+```
+
+Freestyle post-build steps can read `TOWER_JOB_FAILURE_MESSAGE` through the optional
+EnvInject integration. Async callers import events with `job.getLogs()` and read
+`job.getFailureMessage()`; other handle methods may require Script Security approval.
+The message is bounded to 16,384 characters and excludes ignored and `no_log`/censored
+results. Synchronous successful jobs return an empty message. Disabled or partial
+event import can leave failure text empty or incomplete; check `LOG_IMPORT_RESULT`.
+The captured failure result and environment variable take precedence over exported
+variables with those same reserved names.
+
 
 ### Export data from Ansible
 
