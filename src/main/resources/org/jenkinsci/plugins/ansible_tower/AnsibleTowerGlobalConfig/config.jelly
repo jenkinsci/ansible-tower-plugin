@@ -19,7 +19,7 @@
                     <f:entry title="${%Enable Debugging}" field="enableDebugging" help="/plugin/ansible-tower/help-enableDebugging.html">
                         <f:checkbox/>
                     </f:entry>
-                    <f:entry title="${%Force Trust Cert (insecure)}" field="skipTlsVerification" help="/plugin/ansible-tower/help-trustCert.html">
+                    <f:entry title="${%Force Trust Cert (insecure)}" field="towerTrustCert" help="/plugin/ansible-tower/help-trustCert.html">
                         <f:checkbox default="false"/>
                     </f:entry>
                     <f:entry title="${%HTTP Read Timeout (seconds)}" field="towerReadTimeoutSeconds" help="/plugin/ansible-tower/help-read-timeout.html">
@@ -31,7 +31,7 @@
 
                     <f:validateButton
                             title="${%Test Connection}" progress="${%Testing...}"
-                            method="testTowerConnection" with="towerURL,towerApiBasePath,towerCredentialsId,towerReadTimeoutSeconds,towerRequestTimeoutSeconds,enableDebugging,skipTlsVerification" />
+                            method="testTowerConnection" with="towerURL,towerApiBasePath,towerCredentialsId,towerReadTimeoutSeconds,towerRequestTimeoutSeconds,enableDebugging,towerTrustCert" />
 
                     <f:entry>
                         <div align="right">

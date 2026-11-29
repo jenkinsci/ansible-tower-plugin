@@ -72,7 +72,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
     private int connectTimeoutSeconds;
     private int connectionPoolTimeoutSeconds;
     private int requestTimeoutSeconds;
-    private final boolean skipTlsVerification;
+    private boolean trustAllCerts;
     private transient TowerRequestBudget failedBudget;
     private transient DefaultHttpClient httpClient;
     private transient ThreadLocal<TowerRequestBudget> activeBudget;
@@ -126,12 +126,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
 
     public TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
             Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts) {
-        this(url, username, password, oauthToken, trustAllCerts, debug, apiBasePath, httpTimeouts, false);
-    }
-
-    TowerConnector(String url, String username, String password, String oauthToken, Boolean trustAllCerts,
-            Boolean debug, String apiBasePath, TowerHttpTimeouts httpTimeouts, boolean skipTlsVerification) {
-        this.skipTlsVerification = skipTlsVerification;
+        this.trustAllCerts = Boolean.TRUE.equals(trustAllCerts);
         TowerHttpTimeouts effective = httpTimeouts == null ? TowerHttpTimeouts.DEFAULTS : httpTimeouts;
         this.readTimeoutSeconds = effective.getReadTimeoutSeconds();
         this.requestTimeoutSeconds = effective.getRequestTimeoutSeconds();
@@ -143,7 +138,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
         this.password = password;
         this.oauthToken = oauthToken;
         this.setDebug(debug);
-        if(skipTlsVerification) {
+        if(this.trustAllCerts) {
             logger.warning("Force Trust Cert is enabled: HTTPS certificate and hostname verification is disabled for this Tower installation");
         }
         try {
@@ -158,19 +153,22 @@ public class TowerConnector implements Serializable, AutoCloseable {
         logger.debug("Created Tower connector: url=" + url);
     }
 
-    /**
-     * @deprecated This legacy setting is ignored. TLS exceptions must be explicitly configured on the installation.
-     */
-    @Deprecated
-    public void setTrustAllCerts(boolean trustAllCerts) {
-        // Retained for binary compatibility with callers compiled against older releases.
+    /** Changes the certificate policy for subsequent requests made by this connector. */
+    public synchronized void setTrustAllCerts(boolean trustAllCerts) {
+        if(this.trustAllCerts != trustAllCerts) {
+            closeHttpClient();
+            this.trustAllCerts = trustAllCerts;
+            if(trustAllCerts) {
+                logger.consoleWarning("Force Trust Cert is enabled: HTTPS certificate and hostname verification is disabled for this Tower installation");
+            }
+        }
     }
     public void setDebug(boolean debug) {
         logger.setDebugging(debug);
     }
-    public void setConsole(PrintStream console) {
+    public synchronized void setConsole(PrintStream console) {
         logger.setConsole(console);
-        if(skipTlsVerification) {
+        if(this.trustAllCerts) {
             logger.consoleWarning("Force Trust Cert is enabled: HTTPS certificate and hostname verification is disabled for this Tower installation");
         }
     }
@@ -213,7 +211,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
             connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
             readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
         PoolingClientConnectionManager connections;
-        if(skipTlsVerification) {
+        if(this.trustAllCerts) {
             // Only this connector's pool may bypass verification. Never change JVM-wide TLS defaults.
             org.apache.http.conn.scheme.SchemeRegistry schemes = new org.apache.http.conn.scheme.SchemeRegistry();
             schemes.register(new org.apache.http.conn.scheme.Scheme("http", 80,

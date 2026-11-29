@@ -55,13 +55,14 @@ Each configured installation has the following fields:
 | Credentials | Default Jenkins credential for this installation. Pipeline and Freestyle steps can override it. |
 | HTTP Read Timeout (seconds) | Socket read timeout for all requests, including authentication and Test Connection. Defaults to 30 seconds; accepts whole numbers from 1 to 2147483. Connect and connection-pool acquisition timeouts remain 10 seconds. |
 | HTTP request budget (seconds) | Total time for one logical HTTP call, including authentication, connection waits, response body and safe retries. Default: the larger of 120 seconds and the effective read timeout. |
-| Force Trust Cert (insecure) | Explicit administrator opt-in to skip HTTPS certificate and hostname verification for this installation only. Default: off. See the [upgrade guide](docs/UPGRADING.md#force-trust-cert-for-legacy-https-endpoints). |
+| Force Trust Cert (insecure) | Skip HTTPS certificate and hostname verification for this installation only. Default: off; saved Force Trust Cert settings are honored. See the [upgrade guide](docs/UPGRADING.md#force-trust-cert). |
 | Enable Debugging | Allows detailed `FINE` diagnostics. A Jenkins Log Recorder must also enable `FINE` or `ALL`. |
 
 Use **Test Connection** to verify the URL, API path, TLS certificate, and credential.
-Legacy endpoints can opt in to **Force Trust Cert (insecure)**. The restored option
-does not reactivate old saved trust flags; explicitly enable it per installation.
-Prefer trusting the server CA and using a certificate with a matching DNS/IP SAN.
+**Force Trust Cert (insecure)** restores the original installation setting for
+Tower, AWX and AAP endpoints using either DNS names or IP addresses. Existing
+`towerTrustCert` values take effect again after upgrade; review saved settings.
+Prefer trusting the server CA and using a valid certificate with a matching DNS/IP SAN.
 
 ### AAP 2.5+
 

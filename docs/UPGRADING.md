@@ -40,23 +40,28 @@ Jenkins baseline and runtime dependencies were not raised by these changes.
 Restart/resume recovery of active operations is not guaranteed. Test an upgrade
 using representative jobs on a staging controller before replacing the plugin.
 
-## Force Trust Cert for legacy HTTPS endpoints
+## Force Trust Cert
 
-**Force Trust Cert (insecure)** is an installation-level opt-in for legacy Tower
-endpoints accessed by IP or using untrusted certificates. It skips both certificate
-chain and hostname verification for that installation's connections, including
-Test Connection, authentication, launch, polling and cancellation/token cleanup.
+**Force Trust Cert (insecure)** restores the original `towerTrustCert` installation
+setting for Tower, AWX and AAP HTTPS endpoints, whether the URL uses a DNS name or
+IP address. When enabled, it skips certificate-chain and hostname verification,
+including rejection of self-signed, untrusted, expired and hostname-mismatched
+certificates. The policy covers Test Connection, authentication, launch, polling,
+event reads, cancellation and token cleanup for that installation only.
 An attacker who can intercept the connection can impersonate the server and obtain
 credentials or alter responses.
 
-The default is **off**. Prefer a trusted certificate whose Subject Alternative Name
-contains the endpoint's IP address or use its matching DNS name.
+The default for a new installation is **off**. Prefer adding the server CA to the
+Jenkins JVM truststore and using a valid certificate whose Subject Alternative Name
+matches the endpoint's DNS name or IP address.
 
-The old checkbox was removed by #48. Its deprecated `towerTrustCert` XML field and
-Java constructor arguments remain compatibility shims and do not activate this
-exception. To opt in after upgrading, an administrator must explicitly enable the
-restored checkbox and save the installation. The new stored field is
-`skipTlsVerification`; it is not a Pipeline step parameter.
+**Upgrade behavior:** #48 disabled and then removed the old checkbox while retaining
+its saved XML field. This release restores that field's original meaning:
+`towerTrustCert: true` disables verification again, and `false` keeps verification
+enabled. Review **Manage Jenkins → System → Ansible Tower → Force Trust Cert**
+before running jobs after upgrade, including settings saved before #48. No new
+configuration field or Pipeline parameter is required. Existing Java constructor
+arguments and `setTrustAllCerts` also regain their original effect.
 
 This option does not enable redirects, weaker TLS protocols/ciphers, or encryption
 for plain HTTP. An HTTP-to-HTTPS redirect can still produce a 302 failure: configure

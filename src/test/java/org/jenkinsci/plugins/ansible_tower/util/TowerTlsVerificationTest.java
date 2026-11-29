@@ -38,6 +38,8 @@ class TowerTlsVerificationTest {
         certificate("mismatch", "dns:legacy.example.invalid", false);
         certificate("matching", "ip:127.0.0.1", false);
         certificate("expired", "ip:127.0.0.1", true);
+        certificate("dns", "dns:localhost", false);
+        keytool("-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost", "-validity", "2", "-keystore", file("selfsigned.p12"));
     }
 
     @Test void explicitOptInWorksWithoutWeakeningOtherClients(JenkinsRule j) throws Exception {
@@ -46,8 +48,7 @@ class TowerTlsVerificationTest {
             SSLContext context = SSLContext.getDefault();
             var verifier = HttpsURLConnection.getDefaultHostnameVerifier();
             var sockets = HttpsURLConnection.getDefaultSSLSocketFactory();
-            TowerInstallation insecure = f.installation();
-            insecure.setSkipTlsVerification(true);
+            TowerInstallation insecure = f.installation(true);
             java.io.ByteArrayOutputStream console = new java.io.ByteArrayOutputStream();
             try(TowerConnector c = insecure.getTowerConnector()) {
                 c.setConsole(new PrintStream(console));
@@ -68,25 +69,47 @@ class TowerTlsVerificationTest {
         }
     }
 
-    @Test void legacyFlagsDoNotSilentlyReenableInsecureTls(JenkinsRule j) throws Exception {
+    @Test void savedFlagAndOriginalJavaApisRestoreTheirOriginalBehavior(JenkinsRule j) throws Exception {
         addToken();
         try(Fixture f = new Fixture("mismatch")) {
-            TowerInstallation old = new TowerInstallation("legacy", f.url(), "token", true, false);
-            String xml = j.jenkins.XSTREAM2.toXML(old).replace("<skipTlsVerification>false</skipTlsVerification>", "");
+            TowerInstallation old = f.installation(true);
+            String xml = j.jenkins.XSTREAM2.toXML(old);
+            assertTrue(xml.contains("<towerTrustCert>true</towerTrustCert>"));
             TowerInstallation restored = (TowerInstallation) j.jenkins.XSTREAM2.fromXML(xml);
             assertTrue(restored.getTowerTrustCert());
-            assertFalse(restored.getSkipTlsVerification());
-            try(TowerConnector c = restored.getTowerConnector()) {
+            try(TowerConnector c = restored.getTowerConnector()) { c.testConnection(); }
+            String withoutFlag = xml.replace("<towerTrustCert>true</towerTrustCert>", "");
+            TowerInstallation defaults = (TowerInstallation) j.jenkins.XSTREAM2.fromXML(withoutFlag);
+            assertFalse(defaults.getTowerTrustCert());
+            try(TowerConnector c = defaults.getTowerConnector()) {
                 assertThrows(AnsibleTowerException.class, c::testConnection);
             }
             try(TowerConnector c = new TowerConnector(f.url(), null, null, "test-token", true, false)) {
-                c.setTrustAllCerts(true);
+                c.testConnection();
+                c.setTrustAllCerts(false);
                 assertThrows(AnsibleTowerException.class, c::testConnection);
+                c.setTrustAllCerts(true);
+                c.testConnection();
+            }
+            try(TowerConnector c = TowerInstallation.getTowerConnectorStatic(f.url(), "token", true, false, null)) {
+                c.testConnection();
+            }
+            var descriptor = (TowerInstallation.TowerInstallationDescriptor) old.getDescriptor();
+            assertEquals(FormValidation.Kind.WARNING, descriptor.doTestTowerConnection(f.url(), "/api/v2", "token", true, false).kind);
+        }
+    }
+
+    @Test void dnsEndpointsAcceptUntrustedCaAndSelfSignedCertificatesOnlyWhenEnabled(JenkinsRule j) throws Exception {
+        addToken();
+        for(String certificate : List.of("dns", "selfsigned")) {
+            try(Fixture f = new Fixture(certificate, "localhost"); TowerConnector strict = f.installation().getTowerConnector()) {
+                assertThrows(AnsibleTowerException.class, strict::testConnection, certificate);
+                try(TowerConnector insecure = f.installation(true).getTowerConnector()) { insecure.testConnection(); }
             }
         }
     }
 
-    @Test void strictTlsAcceptsTrustedIpButRejectsWrongHostnameAndExpiry(JenkinsRule j) throws Exception {
+    @Test void strictTlsAcceptsTrustedDnsAndIpWhileOptInAlsoAllowsWrongHostnameAndExpiry(JenkinsRule j) throws Exception {
         addToken();
         Properties previous = new Properties();
         for(String key : List.of("javax.net.ssl.trustStore", "javax.net.ssl.trustStorePassword", "javax.net.ssl.trustStoreType")) {
@@ -97,9 +120,11 @@ class TowerTlsVerificationTest {
         System.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
         try {
             try(Fixture f = new Fixture("matching"); TowerConnector c = f.installation().getTowerConnector()) { c.testConnection(); }
+            try(Fixture f = new Fixture("dns", "localhost"); TowerConnector c = f.installation().getTowerConnector()) { c.testConnection(); }
             for(String certificate : List.of("mismatch", "expired")) {
                 try(Fixture f = new Fixture(certificate); TowerConnector c = f.installation().getTowerConnector()) {
                     assertThrows(AnsibleTowerException.class, c::testConnection, certificate);
+                    try(TowerConnector insecure = f.installation(true).getTowerConnector()) { insecure.testConnection(); }
                 }
             }
         } finally {
@@ -113,11 +138,11 @@ class TowerTlsVerificationTest {
     @Test void checkboxRoundTripAndUnsavedTestConnectionUseSamePolicy(JenkinsRule j) throws Exception {
         addToken();
         try(Fixture f = new Fixture("mismatch")) {
-            TowerInstallation i = f.installation();i.setSkipTlsVerification(true);
+            TowerInstallation i = f.installation(true);
             AnsibleTowerGlobalConfig.get().setTowerInstallation(List.of(i));AnsibleTowerGlobalConfig.get().save();
             j.configRoundtrip();AnsibleTowerGlobalConfig.get().load();
             var restored = AnsibleTowerGlobalConfig.get().getTowerInstallationByName("tower");
-            assertTrue(restored.getSkipTlsVerification());
+            assertTrue(restored.getTowerTrustCert());
             try(TowerConnector c = restored.getTowerConnector(new TowerHttpTimeouts(null, null, 2, 3))) { c.testConnection(); }
             var descriptor = (TowerInstallation.TowerInstallationDescriptor) i.getDescriptor();
             assertEquals(FormValidation.Kind.WARNING, descriptor.doTestTowerConnection(f.url(), "/api/v2", "token", "2", "3", false, true).kind);
@@ -138,7 +163,7 @@ class TowerTlsVerificationTest {
     @Test void authenticationLaunchPollingCancelAndCleanupShareInstallationPolicy(JenkinsRule j) throws Exception {
         SystemCredentialsProvider.getInstance().getCredentials().add(new UsernamePasswordCredentialsImpl(CredentialsScope.GLOBAL,"login","","test-user","test-password"));
         try(Fixture f = new Fixture("mismatch")) {
-            TowerInstallation i = new TowerInstallation("tower", f.url(), "login", false, false);i.setSkipTlsVerification(true);
+            TowerInstallation i = new TowerInstallation("tower", f.url(), "login", true, false);
             TowerConnector restored;
             try(TowerConnector c = i.getTowerConnector()) {
                 TowerJob job = c.launchTemplate(1, null, null, null, null, "run", null, null, null, "job");
@@ -152,6 +177,25 @@ class TowerTlsVerificationTest {
             assertEquals(1, f.tokens.get(), "OAuth token POST");
             assertEquals(1, f.deletes.get(), "OAuth token DELETE");
             try(restored) { restored.getVersion(); } // TLS policy survives serialization; credential restoration is outside scope.
+        }
+    }
+
+    @Test void aapGatewayAuthenticationAndControllerRequestsUseTheSameSavedFlag(JenkinsRule j) throws Exception {
+        SystemCredentialsProvider.getInstance().getCredentials().add(new UsernamePasswordCredentialsImpl(CredentialsScope.GLOBAL,"login","","test-user","test-password"));
+        try(Fixture f = new Fixture("selfsigned", "localhost", TowerConnector.API_BASE_PATH_AAP_CONTROLLER)) {
+            TowerInstallation strict = new TowerInstallation("tower", f.url(), TowerConnector.API_BASE_PATH_AAP_CONTROLLER, "login", false, false);
+            try(TowerConnector c = strict.getTowerConnector()) { assertThrows(AnsibleTowerException.class, c::testConnection); }
+            TowerInstallation insecure = new TowerInstallation("tower", f.url(), TowerConnector.API_BASE_PATH_AAP_CONTROLLER, "login", true, false);
+            try(TowerConnector c = insecure.getTowerConnector()) {
+                TowerJob job = c.launchTemplate(1, null, null, null, null, "run", null, null, null, "job");
+                assertFalse(job.isComplete());
+                assertTrue(job.getLogs().toString().contains("fixture output"));
+                job.cancelJob();
+            }
+            assertEquals(1, f.tokens.get(), "Gateway OAuth token POST");
+            assertEquals(1, f.deletes.get(), "Gateway OAuth token DELETE");
+            assertEquals(1, f.launches.get(), "Controller launch POST");
+            assertEquals(1, f.cancels.get(), "Controller cancel POST");
         }
     }
 
@@ -178,33 +222,42 @@ class TowerTlsVerificationTest {
 
     private static class Fixture implements AutoCloseable {
         final HttpsServer server;
+        final String hostname;
         final ExecutorService handlers = Executors.newCachedThreadPool();
         final AtomicInteger launches = new AtomicInteger(), cancels = new AtomicInteger(), tokens = new AtomicInteger(), deletes = new AtomicInteger();
-        Fixture(String certificate) throws Exception {
+        Fixture(String certificate) throws Exception { this(certificate, "127.0.0.1"); }
+        Fixture(String certificate, String hostname) throws Exception {
+            this(certificate, hostname, TowerConnector.API_BASE_PATH_LEGACY);
+        }
+        Fixture(String certificate, String hostname, String apiBasePath) throws Exception {
+            this.hostname = hostname;
+            String tokenEndpoint = TowerConnector.API_BASE_PATH_AAP_CONTROLLER.equals(apiBasePath)
+                ? TowerConnector.API_GATEWAY_TOKEN_ENDPOINT : apiBasePath+"/tokens/";
             KeyStore keys = KeyStore.getInstance("PKCS12");
             try(var in = Files.newInputStream(Path.of(file(certificate+".p12")))) { keys.load(in, "changeit".toCharArray()); }
             KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(keys, "changeit".toCharArray());
             SSLContext tls = SSLContext.getInstance("TLS");tls.init(km.getKeyManagers(), null, null);
             server = HttpsServer.create(new InetSocketAddress("127.0.0.1",0),0);server.setHttpsConfigurator(new HttpsConfigurator(tls));server.setExecutor(handlers);
             server.createContext("/api/o/", e -> { e.sendResponseHeaders(200, -1);e.close(); });
-            server.createContext("/api/v2/", e -> {
+            server.createContext("/api/", e -> {
                 String path = e.getRequestURI().getPath(), method = e.getRequestMethod(), body="{}";int status=200;
-                if(path.endsWith("ping/")) { body="{\"version\":\"3.8.0\"}"; }
-                else if(path.equals("/api/v2/tokens/")) { tokens.incrementAndGet();status=201;body="{\"id\":71,\"token\":\"test-token\"}"; }
-                else if(method.equals("DELETE")) { deletes.incrementAndGet();status=204; }
+                if(path.equals(apiBasePath+"/ping/")) { body="{\"version\":\""+(TowerConnector.API_BASE_PATH_AAP_CONTROLLER.equals(apiBasePath) ? "4.8.12" : "3.8.0")+"\"}"; }
+                else if(path.equals(tokenEndpoint)) { tokens.incrementAndGet();status=201;body="{\"id\":71,\"token\":\"test-token\"}"; }
+                else if(method.equals("DELETE") && path.equals(tokenEndpoint+"71/")) { deletes.incrementAndGet();status=204; }
                 else if(path.endsWith("launch/")) { launches.incrementAndGet();status=201;body="{\"id\":99,\"type\":\"job\"}"; }
                 else if(path.endsWith("cancel/")) {
                     if(method.equals("POST")) { cancels.incrementAndGet();status=202; }
                     else { body="{\"can_cancel\":"+(cancels.get()==0)+"}"; }
                 } else if(path.contains("job_events")) {
                     body="{\"next\":null,\"results\":"+(e.getRequestURI().getQuery().contains("id__gt=0") ? "[{\"id\":1,\"stdout\":\"fixture output\"}]" : "[]")+"}";
-                } else if(path.equals("/api/v2/jobs/99/")) { body="{\"id\":99,\"status\":\"running\",\"finished\":null,\"failed\":false}"; }
+                } else if(path.equals(apiBasePath+"/jobs/99/")) { body="{\"id\":99,\"status\":\"running\",\"finished\":null,\"failed\":false}"; }
                 byte[] bytes=body.getBytes(StandardCharsets.UTF_8);e.sendResponseHeaders(status,status==204 ? -1 : bytes.length);
                 try(var out=e.getResponseBody()) { if(status!=204) { out.write(bytes); } }
             });server.start();
         }
-        String url() { return "https://127.0.0.1:"+server.getAddress().getPort(); }
-        TowerInstallation installation() { return new TowerInstallation("tower",url(),"token",false,false); }
+        String url() { return "https://"+hostname+":"+server.getAddress().getPort(); }
+        TowerInstallation installation() { return installation(false); }
+        TowerInstallation installation(boolean trustCert) { return new TowerInstallation("tower",url(),"token",trustCert,false); }
         public void close() { server.stop(0);handlers.shutdownNow(); }
     }
 }
