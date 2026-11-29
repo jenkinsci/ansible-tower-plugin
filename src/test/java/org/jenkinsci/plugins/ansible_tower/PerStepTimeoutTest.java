@@ -124,6 +124,7 @@ class PerStepTimeoutTest {
                 } else if(e.getRequestMethod().equals("PATCH")) { revisions.incrementAndGet(); body = "{}"; delayed = true; }
                 else if(path.contains("/jobs/")) { body = "{\"id\":99,\"finished\":\"2026-11-28\",\"failed\":false}"; }
                 else if(path.contains("project_updates")) { body = "{\"id\":98,\"url\":\"/api/v2/project_updates/98/\",\"finished\":\"2026-11-28\",\"failed\":false}"; }
+                else if(path.contains("/unified_job_templates/")) { body = "{\"count\":1,\"results\":[{\"id\":12,\"type\":\"job_template\"}]}"; }
                 else { body = "{\"id\":12,\"related\":{\"update\":\"/api/v2/projects/12/update/\"}}"; }
                 try {
                     if(delayed) { Thread.sleep(1400); }

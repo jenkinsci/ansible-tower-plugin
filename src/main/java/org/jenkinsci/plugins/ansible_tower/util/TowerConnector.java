@@ -59,6 +59,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
     private static final String ARTIFACTS = "artifacts";
     private static final int MAX_TRANSIENT_GATEWAY_RETRIES = 5;
     private static final long TRANSIENT_GATEWAY_RETRY_DELAY_MS = 10000L;
+    private static final Set<String> TERMINAL_JOB_STATUSES = Set.of("successful", "failed", "error", "canceled");
 
     private transient String authorizationHeader = null;
     private transient String oauthToken = null;
@@ -1303,11 +1304,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     JSONObject job = summaryFields.getJSONObject("job");
                     // Sliced children may have a job template but execute as a workflow job.
                     String jobType = job.optString("type", templateType.optString(UNIFIED_JOB_TYPE, ""));
-                    if(
-                            !job.containsKey("status") ||
-                            job.getString("status").equalsIgnoreCase("running") ||
-                            job.getString("status").equalsIgnoreCase("pending")
-                    ) {
+                    if(!TERMINAL_JOB_STATUSES.contains(job.optString("status", "").toLowerCase(Locale.ROOT))) {
                         continue;
                     }
 
