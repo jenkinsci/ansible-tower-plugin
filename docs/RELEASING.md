@@ -55,6 +55,9 @@ on pull requests that change the notes configuration or upgrade/release guides.
 It uses the PR checkout for configuration and master for the merged-PR range, with
 `dry-run: true`, `publish: false`, and a read-only token. The generated body is
 shown in the job summary; the candidate PR itself is not listed until it merges.
+The job also exercises classification, label precedence, exclusion labels and CD
+eligibility against the pinned upstream parser/categorizer. No plugin runtime
+dependency or Maven release gate is changed.
 This job does not update the live draft, create tags, or call Maven deployment.
 
 ## Inspect before publication
