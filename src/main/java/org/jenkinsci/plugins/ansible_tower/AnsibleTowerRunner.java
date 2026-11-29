@@ -255,7 +255,9 @@ public class AnsibleTowerRunner {
 
         milestone(logger, "Launching job template: templateId=" + template.getLong("id"));
         try {
-            this.myJob.setJobId(myTowerConnection.submitTemplate(template.getLong("id"), expandedExtraVars, expandedLimit, expandedJobTags, expandedSkipJobTags, jobType, expandedInventory, expandedCredential, expandedScmBranch, templateType));
+            this.myJob = myTowerConnection.launchTemplate(template.getLong("id"), expandedExtraVars, expandedLimit, expandedJobTags, expandedSkipJobTags, jobType, expandedInventory, expandedCredential, expandedScmBranch, templateType);
+            templateType = this.myJob.getTemplateType();
+            myTowerConnection.setGetWorkflowChildLogs(shouldImportWorkflowChildLogs(templateType, importTowerLogs));
         } catch (AnsibleTowerException e) {
             myTowerConnection.releaseToken();
             return failOperation(logger, "Unable to confirm job launch", e);

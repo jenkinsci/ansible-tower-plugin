@@ -247,6 +247,11 @@ The controller template must permit prompting for any launch-time overrides you 
 
 The legacy Boolean `importTowerLogs` option remains supported for compatibility, but new Pipeline code should use `towerLogLevel`.
 
+Sliced job templates can launch workflow jobs. The plugin uses the launched resource
+type for monitoring, cancellation, output links, and async handles. Workflow output
+import includes nested workflows and slices. Failed imports retain their unread
+output for retry, including earlier children and pages of the same traversal.
+
 ### HTTP timeouts per operation
 
 Configure timeouts on the Pipeline step or the individual Freestyle build step.

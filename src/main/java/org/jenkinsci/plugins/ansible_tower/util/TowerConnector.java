@@ -844,6 +844,11 @@ public class TowerConnector implements Serializable {
 
 
     public long submitTemplate(long jobTemplate, String extraVars, String limit, String jobTags, String skipJobTags, String jobType, String inventory, String credential, String scmBranch, String templateType) throws AnsibleTowerException {
+        return launchTemplate(jobTemplate, extraVars, limit, jobTags, skipJobTags, jobType,
+            inventory, credential, scmBranch, templateType).getJobID();
+    }
+
+    public TowerJob launchTemplate(long jobTemplate, String extraVars, String limit, String jobTags, String skipJobTags, String jobType, String inventory, String credential, String scmBranch, String templateType) throws AnsibleTowerException {
         checkTemplateType(templateType);
 
         String apiEndPoint = "/job_templates/";
@@ -899,7 +904,15 @@ public class TowerConnector implements Serializable {
             }
 
             if (responseObject.containsKey("id")) {
-                return responseObject.getLong("id");
+                TowerJob launchedJob = new TowerJob(this);
+                launchedJob.setJobId(responseObject.getLong("id"));
+                // A sliced job template launches a workflow, regardless of the template endpoint used.
+                String launchedType = responseObject.optString("type", "");
+                boolean workflow = "workflow_job".equals(launchedType)
+                    || responseObject.containsKey("workflow_job")
+                    || responseObject.optString("url", "").contains("/workflow_jobs/");
+                launchedJob.setTemplateType(workflow ? WORKFLOW_TEMPLATE_TYPE : templateType);
+                return launchedJob;
             }
             logger.severe("Tower launch response did not contain a job ID");
             throw new AnsibleTowerException("Did not get an ID from the Tower launch response");
@@ -1149,7 +1162,32 @@ public class TowerConnector implements Serializable {
         }
     }
 
-    Vector<String> getLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
+    synchronized Vector<String> getLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
+        // A failed traversal delivers no output. Keep its cursors and exports uncommitted
+        // so retry can replay earlier siblings and pages that the caller never received.
+        HashMap<Long, Set<Long>> previousNodes = processedWorkflowNodeIds;
+        HashMap<Long, Long> previousJobs = logIdForJobs;
+        HashMap<String, Long> previousUpdates = logIdForUpdates;
+        HashMap<String, String> previousExports = jenkinsExports;
+        processedWorkflowNodeIds = new HashMap<>();
+        for(Map.Entry<Long, Set<Long>> entry : previousNodes.entrySet()) {
+            processedWorkflowNodeIds.put(entry.getKey(), new HashSet<>(entry.getValue()));
+        }
+        logIdForJobs = new HashMap<>(previousJobs);
+        logIdForUpdates = previousUpdates == null ? new HashMap<>() : new HashMap<>(previousUpdates);
+        jenkinsExports = new HashMap<>(previousExports);
+        try {
+            return readLogEventsOnce(jobID, templateType);
+        } catch(AnsibleTowerException | RuntimeException failure) {
+            processedWorkflowNodeIds = previousNodes;
+            logIdForJobs = previousJobs;
+            logIdForUpdates = previousUpdates;
+            jenkinsExports = previousExports;
+            throw failure;
+        }
+    }
+
+    private Vector<String> readLogEventsOnce(long jobID, String templateType) throws AnsibleTowerException {
         Vector<String> events = new Vector<String>();
         checkTemplateType(templateType);
         if(templateType.equalsIgnoreCase(JOB_TEMPLATE_TYPE)) {
@@ -1166,6 +1204,13 @@ public class TowerConnector implements Serializable {
     private static String UNIFIED_JOB_TEMPLATE = "unified_job_template";
 
     private Vector<String> logWorkflowEvents(long jobID, boolean importWorkflowChildLogs) throws AnsibleTowerException {
+        return logWorkflowEvents(jobID, importWorkflowChildLogs, new HashSet<Long>());
+    }
+
+    private Vector<String> logWorkflowEvents(long jobID, boolean importWorkflowChildLogs, Set<Long> ancestors) throws AnsibleTowerException {
+        if(!ancestors.add(jobID)) {
+            throw new AnsibleTowerException("Cyclic workflow encountered while importing job output");
+        }
         Vector<String> events = new Vector<String>();
         Set<Long> processed = this.processedWorkflowNodeIds.get(jobID);
         if(processed == null) {
@@ -1205,12 +1250,11 @@ public class TowerConnector implements Serializable {
 
                     JSONObject summaryFields = anEvent.getJSONObject("summary_fields");
                     if(!summaryFields.containsKey("job")) { continue; }
-                    if(!summaryFields.containsKey(UNIFIED_JOB_TEMPLATE)) { continue; }
-
-                    JSONObject templateType = summaryFields.getJSONObject(UNIFIED_JOB_TEMPLATE);
-                    if(!templateType.containsKey(UNIFIED_JOB_TYPE)) { continue; }
-
+                    JSONObject templateType = summaryFields.optJSONObject(UNIFIED_JOB_TEMPLATE);
+                    if(templateType == null) { templateType = new JSONObject(); }
                     JSONObject job = summaryFields.getJSONObject("job");
+                    // Sliced children may have a job template but execute as a workflow job.
+                    String jobType = job.optString("type", templateType.optString(UNIFIED_JOB_TYPE, ""));
                     if(
                             !job.containsKey("status") ||
                             job.getString("status").equalsIgnoreCase("running") ||
@@ -1220,17 +1264,19 @@ public class TowerConnector implements Serializable {
                     }
 
                     Vector<String> nodeEvents = new Vector<String>();
-                    nodeEvents.addAll(logLine(job.getString("name") +" => "+ job.getString("status") +" "+ this.getJobURL(job.getLong("id"), templateType.getString(UNIFIED_JOB_TYPE))));
+                    nodeEvents.addAll(logLine(job.getString("name") +" => "+ job.getString("status") +" "+ this.getJobURL(job.getLong("id"), jobType)));
 
                     if(importWorkflowChildLogs) {
-                        if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("job")) {
+                        if(jobType.equalsIgnoreCase("workflow_job") || jobType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)) {
+                            nodeEvents.addAll(logWorkflowEvents(job.getLong("id"), true, ancestors));
+                        } else if(jobType.equalsIgnoreCase("job")) {
                             nodeEvents.addAll(logJobEvents(job.getLong("id")));
-                        } else if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("project_update")) {
+                        } else if(jobType.equalsIgnoreCase("project_update")) {
                             nodeEvents.addAll(logProjectSync(job.getLong("id")));
-                        } else if(templateType.getString(UNIFIED_JOB_TYPE).equalsIgnoreCase("inventory_update")) {
+                        } else if(jobType.equalsIgnoreCase("inventory_update")) {
                             nodeEvents.addAll(logInventorySync(job.getLong("id")));
                         } else {
-                            nodeEvents.addAll(logLine("Unknown job type in workflow: "+ templateType.getString(UNIFIED_JOB_TYPE)));
+                            nodeEvents.addAll(logLine("Unknown job type in workflow: "+ jobType));
                         }
                     }
                     nodeEvents.addAll(logLine(""));
@@ -1241,6 +1287,7 @@ public class TowerConnector implements Serializable {
             }
             apiEndpoint = nextPage(responseObject);
         }
+        ancestors.remove(jobID);
         return events;
     }
 
@@ -1322,7 +1369,6 @@ public class TowerConnector implements Serializable {
                             events.addAll(logLine(event.getString("stdout")));
                         }
                     }
-                    this.logIdForUpdates.put(logKey, highestEventId);
                 }
                 apiURL = nextPage(responseObject);
             } else {
@@ -1330,6 +1376,7 @@ public class TowerConnector implements Serializable {
                     + ", endpoint=" + buildEndpoint(apiURL), response);
             }
         }
+        this.logIdForUpdates.put(logKey, highestEventId);
         return events;
     }
 
