@@ -29,7 +29,10 @@ import org.apache.commons.codec.binary.Base64;
 
 import org.apache.http.HttpResponse;
 import org.apache.http.entity.StringEntity;
+import org.apache.http.entity.ByteArrayEntity;
+import org.apache.http.HttpEntity;
 import org.apache.http.impl.client.DefaultHttpClient;
+import org.apache.http.impl.conn.PoolingClientConnectionManager;
 
 import org.apache.http.params.BasicHttpParams;
 import org.apache.http.params.HttpParams;
@@ -38,7 +41,7 @@ import org.apache.http.conn.params.ConnManagerParams;
 import org.apache.http.util.EntityUtils;
 import org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerItemDoesNotExist;
 
-public class TowerConnector implements Serializable {
+public class TowerConnector implements Serializable, AutoCloseable {
     private static final long serialVersionUID = 1L;
 
     // If adding a new method, make sure to update getMethodName()
@@ -66,6 +69,7 @@ public class TowerConnector implements Serializable {
     private int readTimeoutSeconds;
     private int connectTimeoutSeconds;
     private int connectionPoolTimeoutSeconds;
+    private transient DefaultHttpClient httpClient;
     private transient String username = null;
     private transient String password = null;
     private TowerVersion towerVersion = null;
@@ -160,15 +164,46 @@ public class TowerConnector implements Serializable {
         return apiBasePath;
     }
 
-    private DefaultHttpClient getHttpClient() throws AnsibleTowerException {
+    private synchronized DefaultHttpClient getHttpClient() throws AnsibleTowerException {
+        if(httpClient != null) { return httpClient; }
         HttpParams params = new BasicHttpParams();
         // Newly added primitive fields are zero in connectors serialized by older releases.
         configureHttpTimeouts(params, new TowerHttpTimeouts(
             connectTimeoutSeconds == 0 ? null : connectTimeoutSeconds,
             connectionPoolTimeoutSeconds == 0 ? null : connectionPoolTimeoutSeconds,
             readTimeoutSeconds == 0 ? null : readTimeoutSeconds));
-        return new DefaultHttpClient(params);
+        httpClient = new DefaultHttpClient(new PoolingClientConnectionManager(), params);
+        return httpClient;
     }
+
+    private HttpResponse executeRequest(HttpUriRequest request) throws IOException, AnsibleTowerException {
+        // Callers inspect status and parse JSON later. Detach the body here so every
+        // response, including an ignored error/HEAD body, returns its pool lease.
+        try {
+            HttpResponse response = getHttpClient().execute(request);
+            HttpEntity entity = response.getEntity();
+            if(entity != null) {
+                ByteArrayEntity body = new ByteArrayEntity(EntityUtils.toByteArray(entity));
+                body.setContentType(entity.getContentType());
+                body.setContentEncoding(entity.getContentEncoding());
+                response.setEntity(body);
+            }
+            return response;
+        } catch(IOException | RuntimeException failure) {
+            request.abort();
+            throw failure;
+        }
+    }
+
+    private synchronized void closeHttpClient() {
+        if(httpClient != null) {
+            httpClient.getConnectionManager().shutdown();
+            httpClient = null;
+        }
+    }
+
+    @Override
+    public void close() { releaseToken(); }
 
     static void configureHttpTimeouts(HttpParams params) {
         configureHttpTimeouts(params, DEFAULT_READ_TIMEOUT_SECONDS);
@@ -380,11 +415,10 @@ public class TowerConnector implements Serializable {
             request.setHeader(HttpHeaders.AUTHORIZATION, this.authorizationHeader);
         }
 
-        DefaultHttpClient httpClient = getHttpClient();
         HttpResponse response;
         long requestStarted = System.nanoTime();
         try {
-            response = httpClient.execute(request);
+            response = executeRequest(request);
         } catch(Exception e) {
             long durationMs = (System.nanoTime() - requestStarted) / 1_000_000L;
             String failure = "HTTP request failed: method=" + getMethodName(requestType)
@@ -482,10 +516,9 @@ public class TowerConnector implements Serializable {
 
         logger.debug("Checking if Tower can: "+ myURI.toString());
 
-        DefaultHttpClient httpClient = getHttpClient();
         HttpResponse response;
         try {
-            response = httpClient.execute(new HttpHead(myURI));
+            response = executeRequest(new HttpHead(myURI));
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make Tower HEAD request for "+ end_point +": "+ e.getMessage());
         }
@@ -1530,11 +1563,10 @@ public class TowerConnector implements Serializable {
 
         oauthTokenRequest.setHeader("Content-Type", "application/json");
 
-        DefaultHttpClient httpClient = getHttpClient();
         HttpResponse response;
         try {
             logger.debug("Calling for oauth token at "+ tokenURI);
-            response = httpClient.execute(oauthTokenRequest);
+            response = executeRequest(oauthTokenRequest);
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make request for an oauth token: "+ e.getMessage());
         }
@@ -1584,11 +1616,10 @@ public class TowerConnector implements Serializable {
 
         tokenRequest.setHeader("Content-Type", "application/json");
 
-        DefaultHttpClient httpClient = getHttpClient();
         HttpResponse response;
         try {
             logger.debug("Calling for token at "+ tokenURI);
-            response = httpClient.execute(tokenRequest);
+            response = executeRequest(tokenRequest);
         } catch(Exception e) {
             throw new AnsibleTowerException("Unable to make request for an authtoken: "+ e.getMessage());
         }
@@ -1619,35 +1650,38 @@ public class TowerConnector implements Serializable {
     }
 
     public void releaseToken() {
-        if(this.oAuthTokenID != null) {
-            logger.debug("Deleting OAuth token");
-            try {
-                String tokenEndpoint = this.oAuthTokenBaseEndpoint;
-                if(tokenEndpoint == null) {
-                    tokenEndpoint = this.buildEndpoint("/tokens/");
-                }
-                String tokenURI = url + tokenEndpoint + this.oAuthTokenID + "/";
-                HttpDelete tokenRequest = new HttpDelete(tokenURI);
-                tokenRequest.setHeader(HttpHeaders.AUTHORIZATION, this.getBasicAuthString());
+        try {
+            if(this.oAuthTokenID != null) {
+                logger.debug("Deleting OAuth token");
+                try {
+                    String tokenEndpoint = this.oAuthTokenBaseEndpoint;
+                    if(tokenEndpoint == null) {
+                        tokenEndpoint = this.buildEndpoint("/tokens/");
+                    }
+                    String tokenURI = url + tokenEndpoint + this.oAuthTokenID + "/";
+                    HttpDelete tokenRequest = new HttpDelete(tokenURI);
+                    tokenRequest.setHeader(HttpHeaders.AUTHORIZATION, this.getBasicAuthString());
 
-                DefaultHttpClient httpClient = getHttpClient();
-                logger.debug("Calling OAuth token delete: endpoint=" + tokenEndpoint);
-                HttpResponse response = httpClient.execute(tokenRequest);
-                if(response.getStatusLine().getStatusCode() == 400) {
-                    logger.warning("Unable to delete OAuth token: invalid authorization");
-                } else if(response.getStatusLine().getStatusCode() != 204) {
-                    logger.warning("Unable to delete OAuth token: httpStatus="
-                        + response.getStatusLine().getStatusCode());
-                }
-                logger.debug("oAuth Token deleted");
+                    logger.debug("Calling OAuth token delete: endpoint=" + tokenEndpoint);
+                    HttpResponse response = executeRequest(tokenRequest);
+                    if(response.getStatusLine().getStatusCode() == 400) {
+                        logger.warning("Unable to delete OAuth token: invalid authorization");
+                    } else if(response.getStatusLine().getStatusCode() != 204) {
+                        logger.warning("Unable to delete OAuth token: httpStatus="
+                            + response.getStatusLine().getStatusCode());
+                    }
+                    logger.debug("oAuth Token deleted");
 
-                this.oAuthTokenID = null;
-                this.oAuthTokenBaseEndpoint = null;
-                this.authorizationHeader = null;
-            } catch(Exception e) {
-                logger.warning("Failed to delete OAuth token: " + e.getMessage());
+                    this.oAuthTokenID = null;
+                    this.oAuthTokenBaseEndpoint = null;
+                    this.authorizationHeader = null;
+                } catch(Exception e) {
+                    logger.warning("Failed to delete OAuth token: " + e.getMessage());
+                }
+
             }
-
+        } finally {
+            closeHttpClient();
         }
     }
 

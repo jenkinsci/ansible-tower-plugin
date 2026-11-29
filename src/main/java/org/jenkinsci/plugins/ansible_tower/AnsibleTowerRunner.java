@@ -106,247 +106,232 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
-        myTowerConnection.setConsole(logger);
-        this.myJob = new TowerJob(myTowerConnection);
+        try(TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts)) {
+            myTowerConnection.setConsole(logger);
+            this.myJob = new TowerJob(myTowerConnection);
 
-        // Check the import logs settings
-        if (!(importTowerLogs.matches("false") || importTowerLogs.matches("true") || importTowerLogs.matches("vars") || importTowerLogs.matches("full"))) {
-            return fail(logger, "Import Tower Logs must be one of false, true, vars, or full");
-        }
-
-        // If they came in empty then set them to null so that we don't pass a nothing through
-        if (jobTemplate != null && jobTemplate.equals("")) {
-            jobTemplate = null;
-        }
-        if (extraVars != null && extraVars.equals("")) {
-            extraVars = null;
-        }
-        if (limit != null && limit.equals("")) {
-            limit = null;
-        }
-        if (jobTags != null && jobTags.equals("")) {
-            jobTags = null;
-        }
-        if (skipJobTags != null && skipJobTags.equals("")) {
-            skipJobTags = null;
-        }
-        if (inventory != null && inventory.equals("")) {
-            inventory = null;
-        }
-        if (credential != null && credential.equals("")) {
-            credential = null;
-        }
-        if (scmBranch != null && scmBranch.equals("")) {
-            scmBranch = null;
-        }
-
-        // Expand all of the parameters
-        String expandedJobTemplate = envVars.expand(jobTemplate);
-        String expandedExtraVars = envVars.expand(extraVars);
-        String expandedLimit = envVars.expand(limit);
-        String expandedJobTags = envVars.expand(jobTags);
-        String expandedSkipJobTags = envVars.expand(skipJobTags);
-        String expandedInventory = envVars.expand(inventory);
-        String expandedCredential = envVars.expand(credential);
-        String expandedScmBranch = envVars.expand(scmBranch);
-
-        if (verbose) {
-            if (expandedJobTemplate != null && !expandedJobTemplate.equals(jobTemplate)) {
-                logger.println("Expanded job template to " + expandedJobTemplate);
+            // Check the import logs settings
+            if (!(importTowerLogs.matches("false") || importTowerLogs.matches("true") || importTowerLogs.matches("vars") || importTowerLogs.matches("full"))) {
+                return fail(logger, "Import Tower Logs must be one of false, true, vars, or full");
             }
-            if (expandedExtraVars != null && !expandedExtraVars.equals(extraVars)) {
-                logger.println("Expanded extra vars from the Jenkins environment");
+
+            // If they came in empty then set them to null so that we don't pass a nothing through
+            if (jobTemplate != null && jobTemplate.equals("")) {
+                jobTemplate = null;
             }
-            if (expandedLimit != null && !expandedLimit.equals(limit)) {
-                logger.println("Expanded limit to " + expandedLimit);
+            if (extraVars != null && extraVars.equals("")) {
+                extraVars = null;
             }
-            if (expandedJobTags != null && !expandedJobTags.equals(jobTags)) {
-                logger.println("Expanded job tags to " + expandedJobTags);
+            if (limit != null && limit.equals("")) {
+                limit = null;
             }
-            if (expandedSkipJobTags != null && !expandedSkipJobTags.equals(skipJobTags)) {
-                logger.println("Expanded skip job tags to " + expandedSkipJobTags);
+            if (jobTags != null && jobTags.equals("")) {
+                jobTags = null;
             }
-            if (expandedInventory != null && !expandedInventory.equals(inventory)) {
-                logger.println("Expanded inventory to " + expandedInventory);
+            if (skipJobTags != null && skipJobTags.equals("")) {
+                skipJobTags = null;
             }
-            if (expandedCredential != null && !expandedCredential.equals(credential)) {
-                logger.println("Expanded launch credential reference from the Jenkins environment");
+            if (inventory != null && inventory.equals("")) {
+                inventory = null;
             }
-            if (expandedScmBranch != null && !expandedScmBranch.equals(scmBranch)) {
-                logger.println("Expanded scmBranch to " + expandedScmBranch);
+            if (credential != null && credential.equals("")) {
+                credential = null;
             }
-        }
-
-        if (expandedJobTags != null && expandedJobTags.equalsIgnoreCase("")) {
-            if (!expandedJobTags.startsWith(",")) {
-                expandedJobTags = "," + expandedJobTags;
+            if (scmBranch != null && scmBranch.equals("")) {
+                scmBranch = null;
             }
-        }
 
-        if (expandedSkipJobTags != null && expandedSkipJobTags.equalsIgnoreCase("")) {
-            if (!expandedSkipJobTags.startsWith(",")) {
-                expandedSkipJobTags = "," + expandedSkipJobTags;
-            }
-        }
+            // Expand all of the parameters
+            String expandedJobTemplate = envVars.expand(jobTemplate);
+            String expandedExtraVars = envVars.expand(extraVars);
+            String expandedLimit = envVars.expand(limit);
+            String expandedJobTags = envVars.expand(jobTags);
+            String expandedSkipJobTags = envVars.expand(skipJobTags);
+            String expandedInventory = envVars.expand(inventory);
+            String expandedCredential = envVars.expand(credential);
+            String expandedScmBranch = envVars.expand(scmBranch);
 
-        milestone(logger, "Resolving job template: template=" + jobTemplate);
-        // Get the job template.
-        JSONObject template;
-        try {
-            TowerConnector.ResolvedTemplate resolvedTemplate =
-                myTowerConnection.resolveJobTemplate(expandedJobTemplate, templateType);
-            template = resolvedTemplate.getTemplate();
-            templateType = resolvedTemplate.getTemplateType();
-            this.myJob.setTemplateType(templateType);
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Job was not launched because template lookup failed", e);
-        }
-        milestone(logger, "Job template resolved: templateId=" + template.getLong("id")
-            + ", templateType=" + templateType);
-
-
-        if (jobType != null && template.containsKey("ask_job_type_on_launch") && !template.getBoolean("ask_job_type_on_launch")) {
-            logger.println("[WARNING]: Job type defined but prompt for job type on launch is not set in tower job");
-        }
-        if (expandedExtraVars != null && template.containsKey("ask_variables_on_launch") && !template.getBoolean("ask_variables_on_launch")) {
-            logger.println("[WARNING]: Extra variables defined but prompt for variables on launch is not set in tower job");
-        }
-        if (expandedLimit != null && template.containsKey("ask_limit_on_launch") && !template.getBoolean("ask_limit_on_launch")) {
-            logger.println("[WARNING]: Limit defined but prompt for limit on launch is not set in tower job");
-        }
-        if (expandedJobTags != null && template.containsKey("ask_tags_on_launch") && !template.getBoolean("ask_tags_on_launch")) {
-            logger.println("[WARNING]: Job Tags defined but prompt for tags on launch is not set in tower job");
-        }
-        if (expandedSkipJobTags != null && template.containsKey("ask_skip_tags_on_launch") && !template.getBoolean("ask_skip_tags_on_launch")) {
-            logger.println("[WARNING]: Skip Job Tags defined but prompt for tags on launch is not set in tower job");
-        }
-        if (expandedInventory != null && template.containsKey("ask_inventory_on_launch") && !template.getBoolean("ask_inventory_on_launch")) {
-            logger.println("[WARNING]: Inventory defined but prompt for inventory on launch is not set in tower job");
-        }
-        if (expandedCredential != null && template.containsKey("ask_credential_on_launch") && !template.getBoolean("ask_credential_on_launch")) {
-            logger.println("[WARNING]: Credential defined but prompt for credential on launch is not set in tower job");
-        }
-        if (expandedScmBranch != null) {
-            if (template.containsKey("ask_scm_branch_on_launch")) {
-                if (!template.getBoolean("ask_scm_branch_on_launch")) {
-                    logger.println("[WARNING]: SCM Branch defined but pompt for SCM back on launch is not set in tower job");
-                }
-            } else {
-                logger.println("[WARNING]: SCM Branch defined but job template does not appear to support SCM branch on launch");
-            }
-        }
-        // Here are some more options we may want to use someday
-        //    "ask_diff_mode_on_launch": false,
-        //    "ask_skip_tags_on_launch": false,
-        //    "ask_job_type_on_launch": false,
-        //    "ask_verbosity_on_launch": false,
-
-        myTowerConnection.setRemoveColor(removeColor);
-        boolean effectiveImportWorkflowChildLogs = shouldImportWorkflowChildLogs(
-            templateType, importTowerLogs);
-        myTowerConnection.setGetWorkflowChildLogs(effectiveImportWorkflowChildLogs);
-
-
-        if (verbose) {
-            logger.println("Requesting tower to run " + templateType + " template " + expandedJobTemplate);
-        }
-
-        milestone(logger, "Launching job template: templateId=" + template.getLong("id"));
-        try {
-            this.myJob = myTowerConnection.launchTemplate(template.getLong("id"), expandedExtraVars, expandedLimit, expandedJobTags, expandedSkipJobTags, jobType, expandedInventory, expandedCredential, expandedScmBranch, templateType);
-            templateType = this.myJob.getTemplateType();
-            myTowerConnection.setGetWorkflowChildLogs(shouldImportWorkflowChildLogs(templateType, importTowerLogs));
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Unable to confirm job launch", e);
-        }
-
-        String jobURL = myTowerConnection.getJobURL(this.myJob.getJobID(), templateType);
-        milestone(logger, "Job accepted by controller: jobId=" + this.myJob.getJobID());
-        logger.println("[Ansible-Tower] Template Job URL: " + jobURL);
-
-        towerResults.put("JOB_ID", Long.toString(this.myJob.getJobID()));
-        towerResults.put("JOB_URL", jobURL);
-
-        if (async) {
-            towerResults.put("job", this.myJob);
-            towerResults.put("LOG_IMPORT_RESULT", JobPollingCoordinator.LOG_IMPORT_DEFERRED);
-            myTowerConnection.releaseToken();
-            return true;
-        }
-
-        // Preserve the existing full/vars event parsing behavior.
-        if (importTowerLogs.matches("full") || importTowerLogs.matches("vars")) {
-            myTowerConnection.setGetFullLogs(true);
-        }
-        JobPollingCoordinator.Result pollingResult;
-        try {
-            pollingResult = new JobPollingCoordinator(this.myJob, logger, importTowerLogs)
-                .waitForCompletion();
-        } catch (InterruptedException interrupted) {
-            boolean result = this.cancelJob(logger);
-            Thread.currentThread().interrupt();
-            return result;
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Failed to poll job status from Tower", e);
-        }
-
-        boolean wasSuccessful = pollingResult.isSuccessful();
-        towerResults.put("LOG_IMPORT_RESULT", pollingResult.getLogImportResult());
-
-        HashMap<String, String> jenkinsVariables;
-        try {
-            jenkinsVariables = this.myJob.getExports();
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Failed to get exported variables", e);
-        }
-        String failureMessage = wasSuccessful ? "" : this.myJob.getFailureMessage();
-        towerResults.put("JOB_FAILURE_MESSAGE", failureMessage);
-        envVars.put("TOWER_JOB_FAILURE_MESSAGE", failureMessage);
-        for (Map.Entry<String, String> entrySet : jenkinsVariables.entrySet()) {
             if (verbose) {
-                logger.println("Receiving exported variable '" + entrySet.getKey() + "' from Tower job");
-            }
-            envVars.put(entrySet.getKey(), entrySet.getValue());
-            towerResults.put(entrySet.getKey(), entrySet.getValue());
-        }
-        if (envVars.size() != 0) {
-            Plugin envInjectPlugin = Jenkins.getInstance() != null ? Jenkins.getInstance().getPlugin("envinject") : null;
-            if (envInjectPlugin != null) {
-                EnvInjectActionSetter envInjectActionSetter = new EnvInjectActionSetter(ws);
-                try {
-                    envInjectActionSetter.addEnvVarsToRun(run, envVars);
-                } catch (Exception e) {
-                    myTowerConnection.releaseToken();
-                    return fail(logger, "Unable to inject environment variables: " + e.getMessage());
+                if (expandedJobTemplate != null && !expandedJobTemplate.equals(jobTemplate)) {
+                    logger.println("Expanded job template to " + expandedJobTemplate);
+                }
+                if (expandedExtraVars != null && !expandedExtraVars.equals(extraVars)) {
+                    logger.println("Expanded extra vars from the Jenkins environment");
+                }
+                if (expandedLimit != null && !expandedLimit.equals(limit)) {
+                    logger.println("Expanded limit to " + expandedLimit);
+                }
+                if (expandedJobTags != null && !expandedJobTags.equals(jobTags)) {
+                    logger.println("Expanded job tags to " + expandedJobTags);
+                }
+                if (expandedSkipJobTags != null && !expandedSkipJobTags.equals(skipJobTags)) {
+                    logger.println("Expanded skip job tags to " + expandedSkipJobTags);
+                }
+                if (expandedInventory != null && !expandedInventory.equals(inventory)) {
+                    logger.println("Expanded inventory to " + expandedInventory);
+                }
+                if (expandedCredential != null && !expandedCredential.equals(credential)) {
+                    logger.println("Expanded launch credential reference from the Jenkins environment");
+                }
+                if (expandedScmBranch != null && !expandedScmBranch.equals(scmBranch)) {
+                    logger.println("Expanded scmBranch to " + expandedScmBranch);
                 }
             }
 
-            if (envInjectPlugin != null) {
-                EnvInjectActionSetter envInjectActionSetter = new EnvInjectActionSetter(ws);
-                try {
-                    envInjectActionSetter.addEnvVarsToRun(run, envVars);
-                } catch (Exception e) {
-                    myTowerConnection.releaseToken();
-                    return fail(logger, "Unable to inject environment variables: " + e.getMessage());
+            if (expandedJobTags != null && expandedJobTags.equalsIgnoreCase("")) {
+                if (!expandedJobTags.startsWith(",")) {
+                    expandedJobTags = "," + expandedJobTags;
                 }
             }
+
+            if (expandedSkipJobTags != null && expandedSkipJobTags.equalsIgnoreCase("")) {
+                if (!expandedSkipJobTags.startsWith(",")) {
+                    expandedSkipJobTags = "," + expandedSkipJobTags;
+                }
+            }
+
+            milestone(logger, "Resolving job template: template=" + jobTemplate);
+            // Get the job template.
+            JSONObject template;
+            try {
+                TowerConnector.ResolvedTemplate resolvedTemplate =
+                    myTowerConnection.resolveJobTemplate(expandedJobTemplate, templateType);
+                template = resolvedTemplate.getTemplate();
+                templateType = resolvedTemplate.getTemplateType();
+                this.myJob.setTemplateType(templateType);
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Job was not launched because template lookup failed", e);
+            }
+            milestone(logger, "Job template resolved: templateId=" + template.getLong("id")
+                + ", templateType=" + templateType);
+
+
+            if (jobType != null && template.containsKey("ask_job_type_on_launch") && !template.getBoolean("ask_job_type_on_launch")) {
+                logger.println("[WARNING]: Job type defined but prompt for job type on launch is not set in tower job");
+            }
+            if (expandedExtraVars != null && template.containsKey("ask_variables_on_launch") && !template.getBoolean("ask_variables_on_launch")) {
+                logger.println("[WARNING]: Extra variables defined but prompt for variables on launch is not set in tower job");
+            }
+            if (expandedLimit != null && template.containsKey("ask_limit_on_launch") && !template.getBoolean("ask_limit_on_launch")) {
+                logger.println("[WARNING]: Limit defined but prompt for limit on launch is not set in tower job");
+            }
+            if (expandedJobTags != null && template.containsKey("ask_tags_on_launch") && !template.getBoolean("ask_tags_on_launch")) {
+                logger.println("[WARNING]: Job Tags defined but prompt for tags on launch is not set in tower job");
+            }
+            if (expandedSkipJobTags != null && template.containsKey("ask_skip_tags_on_launch") && !template.getBoolean("ask_skip_tags_on_launch")) {
+                logger.println("[WARNING]: Skip Job Tags defined but prompt for tags on launch is not set in tower job");
+            }
+            if (expandedInventory != null && template.containsKey("ask_inventory_on_launch") && !template.getBoolean("ask_inventory_on_launch")) {
+                logger.println("[WARNING]: Inventory defined but prompt for inventory on launch is not set in tower job");
+            }
+            if (expandedCredential != null && template.containsKey("ask_credential_on_launch") && !template.getBoolean("ask_credential_on_launch")) {
+                logger.println("[WARNING]: Credential defined but prompt for credential on launch is not set in tower job");
+            }
+            if (expandedScmBranch != null) {
+                if (template.containsKey("ask_scm_branch_on_launch")) {
+                    if (!template.getBoolean("ask_scm_branch_on_launch")) {
+                        logger.println("[WARNING]: SCM Branch defined but pompt for SCM back on launch is not set in tower job");
+                    }
+                } else {
+                    logger.println("[WARNING]: SCM Branch defined but job template does not appear to support SCM branch on launch");
+                }
+            }
+            // Here are some more options we may want to use someday
+            //    "ask_diff_mode_on_launch": false,
+            //    "ask_skip_tags_on_launch": false,
+            //    "ask_job_type_on_launch": false,
+            //    "ask_verbosity_on_launch": false,
+
+            myTowerConnection.setRemoveColor(removeColor);
+            boolean effectiveImportWorkflowChildLogs = shouldImportWorkflowChildLogs(
+                templateType, importTowerLogs);
+            myTowerConnection.setGetWorkflowChildLogs(effectiveImportWorkflowChildLogs);
+
+
+            if (verbose) {
+                logger.println("Requesting tower to run " + templateType + " template " + expandedJobTemplate);
+            }
+
+            milestone(logger, "Launching job template: templateId=" + template.getLong("id"));
+            try {
+                this.myJob = myTowerConnection.launchTemplate(template.getLong("id"), expandedExtraVars, expandedLimit, expandedJobTags, expandedSkipJobTags, jobType, expandedInventory, expandedCredential, expandedScmBranch, templateType);
+                templateType = this.myJob.getTemplateType();
+                myTowerConnection.setGetWorkflowChildLogs(shouldImportWorkflowChildLogs(templateType, importTowerLogs));
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Unable to confirm job launch", e);
+            }
+
+            String jobURL = myTowerConnection.getJobURL(this.myJob.getJobID(), templateType);
+            milestone(logger, "Job accepted by controller: jobId=" + this.myJob.getJobID());
+            logger.println("[Ansible-Tower] Template Job URL: " + jobURL);
+
+            towerResults.put("JOB_ID", Long.toString(this.myJob.getJobID()));
+            towerResults.put("JOB_URL", jobURL);
+
+            if (async) {
+                towerResults.put("job", this.myJob);
+                towerResults.put("LOG_IMPORT_RESULT", JobPollingCoordinator.LOG_IMPORT_DEFERRED);
+                return true;
+            }
+
+            // Preserve the existing full/vars event parsing behavior.
+            if (importTowerLogs.matches("full") || importTowerLogs.matches("vars")) {
+                myTowerConnection.setGetFullLogs(true);
+            }
+            JobPollingCoordinator.Result pollingResult;
+            try {
+                pollingResult = new JobPollingCoordinator(this.myJob, logger, importTowerLogs)
+                    .waitForCompletion();
+            } catch (InterruptedException interrupted) {
+                boolean result = this.cancelJob(logger);
+                Thread.currentThread().interrupt();
+                return result;
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Failed to poll job status from Tower", e);
+            }
+
+            boolean wasSuccessful = pollingResult.isSuccessful();
+            towerResults.put("LOG_IMPORT_RESULT", pollingResult.getLogImportResult());
+
+            HashMap<String, String> jenkinsVariables;
+            try {
+                jenkinsVariables = this.myJob.getExports();
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Failed to get exported variables", e);
+            }
+            String failureMessage = wasSuccessful ? "" : this.myJob.getFailureMessage();
+            towerResults.put("JOB_FAILURE_MESSAGE", failureMessage);
+            envVars.put("TOWER_JOB_FAILURE_MESSAGE", failureMessage);
+            for (Map.Entry<String, String> entrySet : jenkinsVariables.entrySet()) {
+                if (verbose) {
+                    logger.println("Receiving exported variable '" + entrySet.getKey() + "' from Tower job");
+                }
+                envVars.put(entrySet.getKey(), entrySet.getValue());
+                towerResults.put(entrySet.getKey(), entrySet.getValue());
+            }
+            if (envVars.size() != 0) {
+                Plugin envInjectPlugin = Jenkins.getInstance() != null ? Jenkins.getInstance().getPlugin("envinject") : null;
+                if (envInjectPlugin != null) {
+                    EnvInjectActionSetter envInjectActionSetter = new EnvInjectActionSetter(ws);
+                    try {
+                        envInjectActionSetter.addEnvVarsToRun(run, envVars);
+                    } catch (Exception e) {
+                        return fail(logger, "Unable to inject environment variables: " + e.getMessage());
+                    }
+                }
+
+            }
+
+            if (wasSuccessful) {
+                milestone(logger, "Job completed: jobId=" + this.myJob.getJobID() + ", result=SUCCESS");
+            } else {
+                fail(logger, "Job completed: jobId=" + this.myJob.getJobID() + ", result=FAILED");
+            }
+
+            towerResults.put("JOB_RESULT", wasSuccessful ? "SUCCESS" : "FAILED");
+
+            return wasSuccessful;
         }
-
-        if (wasSuccessful) {
-            milestone(logger, "Job completed: jobId=" + this.myJob.getJobID() + ", result=SUCCESS");
-        } else {
-            fail(logger, "Job completed: jobId=" + this.myJob.getJobID() + ", result=FAILED");
-        }
-
-        towerResults.put("JOB_RESULT", wasSuccessful ? "SUCCESS" : "FAILED");
-
-        myTowerConnection.releaseToken();
-        return wasSuccessful;
     }
 
     public void getJobLogs(String importTowerLogs, PrintStream logger) throws AnsibleTowerException {
@@ -408,141 +393,129 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
-        myTowerConnection.setConsole(logger);
+        try(TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts)) {
+            myTowerConnection.setConsole(logger);
 
-        myTowerConnection.setRemoveColor(removeColor);
+            myTowerConnection.setRemoveColor(removeColor);
 
-        // Expand all of the parameters
-        String expandedProject = envVars.expand(projectName);
+            // Expand all of the parameters
+            String expandedProject = envVars.expand(projectName);
 
-        if (verbose) {
-            if (expandedProject != null && !expandedProject.equals(projectName)) {
-                logger.println("Expanded project to " + expandedProject);
-            }
-        }
-
-        // Get the project
-        milestone(logger, "Resolving project: project=" + expandedProject);
-        TowerProject myProject = null;
-        try {
-            myProject = new TowerProject(expandedProject, myTowerConnection);
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Project sync was not launched because project lookup failed", e);
-        }
-        milestone(logger, "Project resolved: project=" + expandedProject);
-
-        // Make sure we can update the project
-        try {
-            if (!myProject.canUpdate()) {
-                myTowerConnection.releaseToken();
-                return fail(logger, "The requested project cannot be synced; it may be a manual project");
-            }
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Failed to check whether the project can be synced", e);
-        }
-
-        if (verbose) {
-            logger.println("Requesting tower to sync " + projectName + " template " + expandedProject);
-        }
-
-        // Request a project sync
-        milestone(logger, "Requesting project sync: project=" + expandedProject);
-        TowerProjectSync projectSync;
-        try {
-            projectSync = myProject.sync();
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Unable to confirm project sync launch", e);
-        }
-
-        String syncURL = projectSync.getURL();
-        milestone(logger, "Project sync accepted: syncId=" + projectSync.getID());
-        logger.println("[Ansible-Tower] Project Sync URL: " + syncURL);
-        towerResults.put("SYNC_ID", projectSync.getID());
-        towerResults.put("SYNC_URL", syncURL);
-
-        // If we are async, we can just return the project sync object
-        if (async) {
-            towerResults.put("sync", projectSync);
-            myTowerConnection.releaseToken();
-            return true;
-        }
-
-        // Otherwise we can monitor the project sync
-        boolean syncCompleted = false;
-        while (!syncCompleted) {
-            if (Thread.currentThread().isInterrupted()) {
-                myTowerConnection.releaseToken();
-                return this.cancelProjectSync(logger, projectSync);
+            if (verbose) {
+                if (expandedProject != null && !expandedProject.equals(projectName)) {
+                    logger.println("Expanded project to " + expandedProject);
+                }
             }
 
-            // First log any events if the user wants them
+            // Get the project
+            milestone(logger, "Resolving project: project=" + expandedProject);
+            TowerProject myProject = null;
+            try {
+                myProject = new TowerProject(expandedProject, myTowerConnection);
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Project sync was not launched because project lookup failed", e);
+            }
+            milestone(logger, "Project resolved: project=" + expandedProject);
+
+            // Make sure we can update the project
+            try {
+                if (!myProject.canUpdate()) {
+                    return fail(logger, "The requested project cannot be synced; it may be a manual project");
+                }
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Failed to check whether the project can be synced", e);
+            }
+
+            if (verbose) {
+                logger.println("Requesting tower to sync " + projectName + " template " + expandedProject);
+            }
+
+            // Request a project sync
+            milestone(logger, "Requesting project sync: project=" + expandedProject);
+            TowerProjectSync projectSync;
+            try {
+                projectSync = myProject.sync();
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Unable to confirm project sync launch", e);
+            }
+
+            String syncURL = projectSync.getURL();
+            milestone(logger, "Project sync accepted: syncId=" + projectSync.getID());
+            logger.println("[Ansible-Tower] Project Sync URL: " + syncURL);
+            towerResults.put("SYNC_ID", projectSync.getID());
+            towerResults.put("SYNC_URL", syncURL);
+
+            // If we are async, we can just return the project sync object
+            if (async) {
+                towerResults.put("sync", projectSync);
+                return true;
+            }
+
+            // Otherwise we can monitor the project sync
+            boolean syncCompleted = false;
+            while (!syncCompleted) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return this.cancelProjectSync(logger, projectSync);
+                }
+
+                // First log any events if the user wants them
+                if (importTowerLogs) {
+                    try {
+                        for (String event : projectSync.getLogs()) {
+                            logger.println(event);
+                        }
+                    } catch (AnsibleTowerException e) {
+                        return fail(logger, "Failed to get project sync events from Tower: " + e.getMessage());
+                    }
+                }
+                try {
+                    syncCompleted = projectSync.isComplete();
+                } catch (AnsibleTowerException e) {
+                    return fail(logger, "Failed to get project sync status from Tower: " + e.getMessage());
+                }
+                if (!syncCompleted) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        return this.cancelProjectSync(logger, projectSync);
+                    } else {
+                        try {
+                            Thread.sleep(3000);
+                        } catch (InterruptedException ie) {
+                            return this.cancelProjectSync(logger, projectSync);
+                        }
+                    }
+                }
+            }
+            // One final log of events (if we want them)
+            // Note, that a job can complete long before Tower has finished consuming the logs. This can cause incomplete
+            //    logs within Jenkins.
             if (importTowerLogs) {
                 try {
                     for (String event : projectSync.getLogs()) {
                         logger.println(event);
                     }
                 } catch (AnsibleTowerException e) {
-                    myTowerConnection.releaseToken();
-                    return fail(logger, "Failed to get project sync events from Tower: " + e.getMessage());
+                    return fail(logger, "Failed to get final project sync events from Tower: " + e.getMessage());
                 }
             }
+
+            boolean wasSuccessful;
             try {
-                syncCompleted = projectSync.isComplete();
+                wasSuccessful = projectSync.wasSuccessful();
             } catch (AnsibleTowerException e) {
-                myTowerConnection.releaseToken();
-                return fail(logger, "Failed to get project sync status from Tower: " + e.getMessage());
+                return fail(logger, "Failed to get project sync completion status: " + e.getMessage());
             }
-            if (!syncCompleted) {
-                if (Thread.currentThread().isInterrupted()) {
-                    myTowerConnection.releaseToken();
-                    return this.cancelProjectSync(logger, projectSync);
-                } else {
-                    try {
-                        Thread.sleep(3000);
-                    } catch (InterruptedException ie) {
-                        myTowerConnection.releaseToken();
-                        return this.cancelProjectSync(logger, projectSync);
-                    }
-                }
+            towerResults.put("SYNC_RESULT", wasSuccessful ? "SUCCESS" : "FAILED");
+
+            // Project sync can not export jenkins variables so we don't need to check for them here
+
+            if (wasSuccessful) {
+                milestone(logger, "Project sync completed: syncId=" + projectSync.getID() + ", result=SUCCESS");
+            } else {
+                fail(logger, "Project sync completed: syncId=" + projectSync.getID() + ", result=FAILED");
             }
-        }
-        // One final log of events (if we want them)
-        // Note, that a job can complete long before Tower has finished consuming the logs. This can cause incomplete
-        //    logs within Jenkins.
-        if (importTowerLogs) {
-            try {
-                for (String event : projectSync.getLogs()) {
-                    logger.println(event);
-                }
-            } catch (AnsibleTowerException e) {
-                myTowerConnection.releaseToken();
-                return fail(logger, "Failed to get final project sync events from Tower: " + e.getMessage());
-            }
-        }
 
-        boolean wasSuccessful;
-        try {
-            wasSuccessful = projectSync.wasSuccessful();
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return fail(logger, "Failed to get project sync completion status: " + e.getMessage());
+            return wasSuccessful;
         }
-        towerResults.put("SYNC_RESULT", wasSuccessful ? "SUCCESS" : "FAILED");
-
-        // Project sync can not export jenkins variables so we don't need to check for them here
-
-        if (wasSuccessful) {
-            milestone(logger, "Project sync completed: syncId=" + projectSync.getID() + ", result=SUCCESS");
-        } else {
-            fail(logger, "Project sync completed: syncId=" + projectSync.getID() + ", result=FAILED");
-        }
-
-        myTowerConnection.releaseToken();
-        return wasSuccessful;
     }
 
     public boolean projectRevision(PrintStream logger,
@@ -574,46 +547,45 @@ public class AnsibleTowerRunner {
         }
 
         towerConfigToRunOn.setRun(run);
-        TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts);
-        myTowerConnection.setConsole(logger);
+        try(TowerConnector myTowerConnection = towerConfigToRunOn.getTowerConnector(httpTimeouts)) {
+            myTowerConnection.setConsole(logger);
 
-        // Expand all of the parameters
-        String expandedProject = envVars.expand(projectName);
-        String expandedRevision = envVars.expand(revision);
+            // Expand all of the parameters
+            String expandedProject = envVars.expand(projectName);
+            String expandedRevision = envVars.expand(revision);
 
-        if (verbose) {
-            if (expandedProject != null && !expandedProject.equals(projectName)) {
-                logger.println("Expanded project to " + expandedProject);
+            if (verbose) {
+                if (expandedProject != null && !expandedProject.equals(projectName)) {
+                    logger.println("Expanded project to " + expandedProject);
+                }
+                if (expandedRevision != null && !expandedRevision.equals(revision)) {
+                    logger.println("Expanded revision to " + expandedRevision);
+                }
             }
-            if (expandedRevision != null && !expandedRevision.equals(revision)) {
-                logger.println("Expanded revision to " + expandedRevision);
+
+            // Get the project (this will also validates the project exists)
+            milestone(logger, "Resolving project: project=" + expandedProject);
+            TowerProject myProject = null;
+            try {
+                myProject = new TowerProject(expandedProject, myTowerConnection);
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Project revision was not updated because project lookup failed", e);
             }
-        }
+            milestone(logger, "Project resolved: project=" + expandedProject);
 
-        // Get the project (this will also validates the project exists)
-        milestone(logger, "Resolving project: project=" + expandedProject);
-        TowerProject myProject = null;
-        try {
-            myProject = new TowerProject(expandedProject, myTowerConnection);
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Project revision was not updated because project lookup failed", e);
-        }
-        milestone(logger, "Project resolved: project=" + expandedProject);
+            if (verbose) {
+                logger.println("Requesting tower to update " + expandedProject + " revision to " + expandedRevision);
+            }
 
-        if (verbose) {
-            logger.println("Requesting tower to update " + expandedProject + " revision to " + expandedRevision);
-        }
-
-        // Update project revision
-        milestone(logger, "Updating project revision: project=" + expandedProject);
-        try {
-            boolean updated = myProject.updateRevision(expandedRevision);
-            if(updated) { milestone(logger, "Project revision updated: project=" + expandedProject); }
-            return updated;
-        } catch (AnsibleTowerException e) {
-            myTowerConnection.releaseToken();
-            return failOperation(logger, "Unable to update project revision", e);
+            // Update project revision
+            milestone(logger, "Updating project revision: project=" + expandedProject);
+            try {
+                boolean updated = myProject.updateRevision(expandedRevision);
+                if(updated) { milestone(logger, "Project revision updated: project=" + expandedProject); }
+                return updated;
+            } catch (AnsibleTowerException e) {
+                return failOperation(logger, "Unable to update project revision", e);
+            }
         }
     }
 }
