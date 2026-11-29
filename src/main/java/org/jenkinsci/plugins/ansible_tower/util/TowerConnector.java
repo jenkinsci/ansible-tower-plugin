@@ -120,6 +120,9 @@ public class TowerConnector implements Serializable, AutoCloseable {
             logger.info("Connected to Tower: version=" + this.towerVersion.getVersion());
         } catch(AnsibleTowerException ate) {
             logger.warning("Unable to determine Tower version: " + ate.getMessage());
+        } catch(RuntimeException invalidResponse) {
+            closeHttpClient();
+            throw invalidResponse;
         }
         logger.debug("Created Tower connector: url=" + url);
     }
@@ -135,10 +138,10 @@ public class TowerConnector implements Serializable, AutoCloseable {
         logger.setDebugging(debug);
     }
     public void setConsole(PrintStream console) { logger.setConsole(console); }
-    public void setRemoveColor(boolean removeColor) { this.removeColor = removeColor;}
+    public synchronized void setRemoveColor(boolean removeColor) { this.removeColor = removeColor;}
     public void setGetWorkflowChildLogs(boolean importChildWorkflowLogs) { this.importChildWorkflowLogs = importChildWorkflowLogs; }
     public void setGetFullLogs(boolean getFullLogs) { this.getFullLogs = getFullLogs; }
-    public HashMap<String, String> getJenkinsExports() { return jenkinsExports; }
+    public synchronized HashMap<String, String> getJenkinsExports() { return jenkinsExports; }
     public String getFailureMessage() { return failureMessages == null ? "" : failureMessages.toString(); }
 
     static String normalizeBaseURL(String baseURL) {
@@ -1060,7 +1063,6 @@ public class TowerConnector implements Serializable, AutoCloseable {
                                 while(keyIterator.hasNext()) {
                                     String key = keyIterator.next();
                                     String value = entry.getString(key);
-                                    jenkinsExports.put(key, value);
                                     statusArtifacts.put(key, value);
                                 }
                             }
@@ -1069,6 +1071,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                     if(!responseObject.containsKey("failed")) {
                         throw new AnsibleTowerException("Tower job response did not contain a failed status");
                     }
+                    synchronized(this) { jenkinsExports.putAll(statusArtifacts); }
                     boolean failed = responseObject.getBoolean("failed");
                     completedJobFailures.put(jobID, failed);
                     return new TowerJobStatus(true, failed, statusArtifacts);
@@ -1226,7 +1229,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
         logIdForUpdates = previousUpdates == null ? new HashMap<>() : new HashMap<>(previousUpdates);
         jenkinsExports = new HashMap<>(previousExports);
         try {
-            return readLogEventsOnce(jobID, templateType);
+            Vector<String> events = readLogEventsOnce(jobID, templateType);
+            // Keep the live map returned to existing Java/async callers intact.
+            previousExports.clear();
+            previousExports.putAll(jenkinsExports);
+            jenkinsExports = previousExports;
+            return events;
         } catch(AnsibleTowerException | RuntimeException failure) {
             processedWorkflowNodeIds = previousNodes;
             logIdForJobs = previousJobs;
@@ -1350,7 +1358,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
         return next;
     }
 
-    public Vector<String> logLine(String output) throws AnsibleTowerException {
+    public synchronized Vector<String> logLine(String output) throws AnsibleTowerException {
         Vector<String> return_lines = new Vector<String>();
         String[] lines = output.split("\\r\\n");
         for(String line : lines) {

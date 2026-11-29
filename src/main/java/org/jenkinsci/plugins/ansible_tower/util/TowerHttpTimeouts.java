@@ -30,7 +30,7 @@ public final class TowerHttpTimeouts implements Serializable {
 
     public TowerHttpTimeouts withReadTimeoutDefault(int installationSeconds) {
         return new TowerHttpTimeouts(connectTimeoutSeconds, connectionPoolTimeoutSeconds,
-            readTimeoutSeconds == null ? installationSeconds : readTimeoutSeconds);
+            readTimeoutSeconds == null ? Integer.valueOf(installationSeconds) : readTimeoutSeconds);
     }
 
     public static Integer validateSeconds(String name, Object value) {

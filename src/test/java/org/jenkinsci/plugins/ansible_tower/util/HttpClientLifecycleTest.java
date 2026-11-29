@@ -19,6 +19,29 @@ import org.junit.jupiter.api.Test;
 
 class HttpClientLifecycleTest {
     @Test
+    void constructorFailureClosesTheClientBeforeItCanBeReturnedToACaller() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<PoolingClientConnectionManager> opened =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        try(Fixture f = new Fixture()) {
+            class InvalidVersionConnector extends TowerConnector {
+                InvalidVersionConnector() {
+                    super("http://127.0.0.1:" + f.server.getAddress().getPort(), null, null, "token", false, false);
+                }
+                @Override public void getVersion() throws AnsibleTowerException {
+                    super.getVersion();
+                    try { opened.set((PoolingClientConnectionManager) client(this).getConnectionManager()); }
+                    catch(Exception failure) { throw new IllegalStateException(failure); }
+                    throw new IllegalStateException("Invalid version response");
+                }
+            }
+            assertThrows(IllegalStateException.class, InvalidVersionConnector::new);
+            assertNotNull(opened.get());
+            assertEquals(0, opened.get().getTotalStats().getAvailable());
+            assertEquals(0, opened.get().getTotalStats().getLeased());
+        }
+    }
+
+    @Test
     void reusesConnectionsReleasesErrorResponsesAndCanReopenAfterClose() throws Exception {
         try(Fixture f = new Fixture()) {
             f.server.createContext("/api/v2/jobs/", e -> respond(e, 200, "{}"));

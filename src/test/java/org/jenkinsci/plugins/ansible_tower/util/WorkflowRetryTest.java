@@ -66,12 +66,16 @@ class WorkflowRetryTest {
                     TowerConnector connector = new TowerConnector("http://127.0.0.1:" + server.getAddress().getPort(),
                         null, null, "token", false, false);
                     connector.setGetWorkflowChildLogs(true);
+                    var exports = connector.getJenkinsExports();
                     assertThrows(AnsibleTowerTransientException.class, () -> connector.getLogEventsOnce(7, "workflow"));
+                    assertSame(exports, connector.getJenkinsExports());
                     assertTrue(connector.getJenkinsExports().isEmpty(), "A failed import must not commit partial exports");
                     String recovered = connector.getLogEventsOnce(7, "workflow").toString();
                     assertTrue(recovered.contains("FIRST_CHILD"), "Earlier child lost: nested=" + nested + ", paginated=" + paginated);
                     assertTrue(recovered.contains("SECOND_CHILD"));
                     assertEquals("one", connector.getJenkinsExports().get("VALUE"));
+                    assertSame(exports, connector.getJenkinsExports());
+                    assertEquals("one", exports.get("VALUE"));
                     assertEquals(recovered.indexOf("FIRST_CHILD"), recovered.lastIndexOf("FIRST_CHILD"));
                     assertTrue(connector.getLogEventsOnce(7, "workflow").isEmpty());
                     connector.releaseToken();
