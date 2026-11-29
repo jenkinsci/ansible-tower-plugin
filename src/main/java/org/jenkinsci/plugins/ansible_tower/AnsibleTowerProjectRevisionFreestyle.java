@@ -114,7 +114,7 @@ public class AnsibleTowerProjectRevisionFreestyle extends Builder {
 		boolean runResult = runner.projectRevision(
 				listener.getLogger(), this.getTowerServer(), this.getTowerCredentialsId(),
 				this.project, this.revision,
-				this.verbose,
+				Boolean.TRUE.equals(this.verbose),
 				envVars, build.getWorkspace(), build, new Properties(), this.getHttpTimeouts()
 		);
 		if(runResult) {

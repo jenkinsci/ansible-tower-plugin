@@ -94,7 +94,7 @@ public class AnsibleTowerStep extends AbstractStepImpl {
         this.credential = credential;
         this.scmBranch = scmBranch;
         this.verbose = verbose;
-        this.towerLogLevel = importTowerLogs.toString();
+        this.towerLogLevel = Boolean.toString(Boolean.TRUE.equals(importTowerLogs));
         this.importTowerLogs = importTowerLogs;
         this.removeColor = removeColor;
         this.templateType = templateType;
@@ -164,7 +164,7 @@ public class AnsibleTowerStep extends AbstractStepImpl {
     @DataBoundSetter
     public void setImportTowerLogs(Boolean importTowerLogs) {
         this.importTowerLogs = importTowerLogs;
-        this.towerLogLevel = importTowerLogs.toString();
+        this.towerLogLevel = Boolean.toString(Boolean.TRUE.equals(importTowerLogs));
     }
     @DataBoundSetter
     public void setTowerLogLevel(String importTowerLogs) { this.towerLogLevel = importTowerLogs; }

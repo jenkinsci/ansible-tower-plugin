@@ -79,6 +79,16 @@ remains an operational issue; this change does not claim to fix that server.
 
 ## Issue disposition
 
+For #80 the original Jira REST record was also inspected: reporter Jose Flores,
+2020 description with no error text, no remaining attachments, three attachment-
+removal comments and one automated migration notice. The Jenkins Service Account
+notice confirms migration; it does not include a runtime diagnostic. Current source
+inspection independently reproduced omitted optional Boolean flags failing Freestyle
+project operations, and found null legacy Pipeline `importTowerLogs` conversion.
+These paths now use the same safe defaults as the job builder and have real Job DSL
+and CPS execution coverage. This evidence supports those fixes, not a claim that the
+unrecorded original #80 failure has been identified or resolved.
+
 “Existing” means the relevant implementation was found in the reviewed release or
 master. It does not claim that every historical controller deployment was reproduced.
 Closed issues are not automatically reopened or reclassified merely because Jira
@@ -95,7 +105,7 @@ import updated their timestamps.
 | #83 | Closed | Existing extra-vars/YAML input path; historical usage question, no new defect evidence. |
 | #82 | Closed | Existing workspace-relative extra-vars file expansion; historical usage question, no new defect evidence. |
 | #81 | Closed | Keep #94 and run-scoped credential resolution/permission tests. |
-| #80 | Open | Insufficient evidence: no error, minimal reproduction or versions in body; available comments concern attachment removal and request further details. Do not equate it with #89 or claim a fix. |
+| #80 | Open | Original Jira also inspected; no diagnostic/attachments remain. Related null/default defects in legacy Pipeline and generated project builders are reproduced and fixed, but cannot be asserted to be the original report. |
 | #79 | Open | Local nested/sliced workflow fix with failed-sibling/page retries, deduplication and cycle guards. |
 | #78 | Closed | Existing Freestyle project credential override; #94 ensures all operations resolve in the run context. |
 | #77 | Closed | Existing independent status/log retry scheduling; keep #91 slow-failure backoff guards. |
