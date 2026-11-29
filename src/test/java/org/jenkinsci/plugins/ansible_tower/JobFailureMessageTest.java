@@ -150,6 +150,29 @@ class JobFailureMessageTest {
         } finally { server.stop(0); }
     }
 
+    @Test
+    void jsonNullFieldsFallBackWithoutProducingLiteralNull() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/", e -> {
+            String body = e.getRequestURI().getPath().endsWith("ping/") ? "{\"version\":\"3.8.0\"}"
+                : "{\"next\":null,\"results\":["
+                    + "{\"id\":1,\"event\":\"runner_on_failed\",\"stdout\":\"unused\","
+                    + "\"event_data\":{\"task\":null,\"host\":null,\"res\":{\"stderr\":null,\"msg\":\"Permission denied\"}}},"
+                    + "{\"id\":2,\"event\":\"runner_on_failed\",\"stdout\":\"unused\","
+                    + "\"event_data\":{\"task\":\"Check\",\"host\":\"web1\",\"res\":{\"stderr\":null,\"msg\":null,\"stdout\":\"stdout fallback\"}}},"
+                    + "{\"id\":3,\"event\":\"runner_on_unreachable\",\"stdout\":\"event fallback\","
+                    + "\"event_data\":{\"task\":\"Ping\",\"host\":null,\"res\":{\"stderr\":null,\"msg\":null,\"stdout\":null}}}"
+                    + "]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8); e.sendResponseHeaders(200, bytes.length);
+            try(var out = e.getResponseBody()) { out.write(bytes); }
+        }); server.start();
+        try(TowerConnector connector = new TowerConnector(url(server), null, null, "token", false, false)) {
+            TowerJob job = new TowerJob(connector); job.setTemplateType("job"); job.setJobId(99);
+            job.getLogs();
+            assertEquals("Permission denied\nCheck: [web1] stdout fallback\nPing: event fallback", job.getFailureMessage());
+        } finally { server.stop(0); }
+    }
+
     private static net.sf.json.JSONObject failureEvent(int id, String type, Map<String,Object> result, String stdout) {
         var data = new net.sf.json.JSONObject(); data.put("res", result);
         var event = new net.sf.json.JSONObject();

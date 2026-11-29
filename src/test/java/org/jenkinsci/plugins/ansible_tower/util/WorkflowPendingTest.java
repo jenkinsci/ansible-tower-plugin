@@ -42,4 +42,31 @@ class WorkflowPendingTest {
             assertEquals(1, eventRequests.get());
         } finally { server.stop(0); }
     }
+
+    @Test
+    void nullJobNodeIsSkippedAndNullJobTypeFallsBackToUnifiedTemplateType() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/", e -> {
+            String path = e.getRequestURI().getPath(), body;
+            if(path.endsWith("ping/")) { body = "{\"version\":\"3.8.0\"}"; }
+            else if(path.contains("workflow_nodes")) {
+                body = "{\"next\":null,\"results\":["
+                    + "{\"id\":1,\"summary_fields\":{\"job\":null}},"
+                    + "{\"id\":2,\"summary_fields\":{\"job\":{\"id\":9,\"name\":\"child\",\"type\":null,\"status\":\"successful\"},"
+                    + "\"unified_job_template\":{\"unified_job_type\":\"job\"}}}"
+                    + "]}";
+            } else {
+                body = "{\"next\":null,\"results\":[{\"id\":1,\"stdout\":\"child output via fallback\"}]}";
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8); e.sendResponseHeaders(200, bytes.length);
+            try(var output = e.getResponseBody()) { output.write(bytes); }
+        }); server.start();
+        try(TowerConnector connector = new TowerConnector("http://127.0.0.1:" + server.getAddress().getPort(),
+                null, null, "token", false, false)) {
+            connector.setGetWorkflowChildLogs(true);
+            String imported = connector.getLogEventsOnce(7, "workflow").toString();
+            assertTrue(imported.contains("child output via fallback"), imported);
+            assertFalse(imported.contains("Unknown job type"), imported);
+        } finally { server.stop(0); }
+    }
 }

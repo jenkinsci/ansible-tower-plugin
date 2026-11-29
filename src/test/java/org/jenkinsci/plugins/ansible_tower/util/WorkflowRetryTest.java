@@ -55,7 +55,10 @@ class WorkflowRetryTest {
                         status = 503; body = "{}";
                     } else {
                         String text = path.contains("/jobs/9/") ? "FIRST_CHILD JENKINS_EXPORT VALUE=one" : "SECOND_CHILD";
-                        body = page("{\"id\":91,\"stdout\":\"" + text + "\"}", null);
+                        body = path.contains("/jobs/9/")
+                            ? page("{\"id\":91,\"event\":\"runner_on_failed\",\"stdout\":\"" + text
+                                + "\",\"event_data\":{\"task\":\"T1\",\"host\":\"h1\",\"res\":{\"stderr\":\"first failure\"}}}", null)
+                            : page("{\"id\":91,\"stdout\":\"" + text + "\"}", null);
                     }
                     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                     e.sendResponseHeaders(status, bytes.length);
@@ -70,9 +73,11 @@ class WorkflowRetryTest {
                     assertThrows(AnsibleTowerTransientException.class, () -> connector.getLogEventsOnce(7, "workflow"));
                     assertSame(exports, connector.getJenkinsExports());
                     assertTrue(connector.getJenkinsExports().isEmpty(), "A failed import must not commit partial exports");
+                    assertEquals("", connector.getFailureMessage(), "A failed import must not commit partial failure messages");
                     String recovered = connector.getLogEventsOnce(7, "workflow").toString();
                     assertTrue(recovered.contains("FIRST_CHILD"), "Earlier child lost: nested=" + nested + ", paginated=" + paginated);
                     assertTrue(recovered.contains("SECOND_CHILD"));
+                    assertEquals("T1: [h1] first failure", connector.getFailureMessage());
                     assertEquals("one", connector.getJenkinsExports().get("VALUE"));
                     assertSame(exports, connector.getJenkinsExports());
                     assertEquals("one", exports.get("VALUE"));
