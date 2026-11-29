@@ -28,6 +28,12 @@ public class TowerProjectSync implements Serializable {
         this.syncData = connection.readCreatedResource(response, "project_updates");
         connection.getOutcome().accepted(syncData.getLong("id"), "project_sync");
         connection.getOutcome().setResourceUrl(connection.getProjectSyncURL(syncData.getLong("id")));
+        if(!syncData.containsKey("url")) {
+            syncData.put("url", "/project_updates/" + syncData.getLong("id") + "/");
+        }
+        // Location can preserve only the identity when the launch body used its deadline.
+        // Fetch status/details before callers need the server's related resource links.
+        if(!syncData.containsKey("related")) { loadSync(connection.GET); }
     }
 
     private void loadSync(int method)  throws AnsibleTowerException {

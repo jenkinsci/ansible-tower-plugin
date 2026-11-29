@@ -13,6 +13,28 @@ import org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerException;
 import org.junit.jupiter.api.Test;
 
 class AdaptiveTransportTest {
+    @Test void projectSyncRestoresRelatedMetadataAfterItsLaunchBodyDeadline() throws Exception {
+        try(Fixture f=new Fixture()) {
+            AtomicInteger posts=new AtomicInteger();
+            f.server.createContext("/api/controller/v2/projects/12/",e -> respond(e,200,
+                "{\"id\":12,\"related\":{\"update\":\"/api/controller/v2/projects/12/update/\"}}"));
+            f.server.createContext("/api/controller/v2/projects/12/update/",e -> {
+                posts.incrementAndGet();e.getResponseHeaders().set("Location","/api/controller/v2/project_updates/99/");
+                e.sendResponseHeaders(202,100);
+                try(var out=e.getResponseBody()) { out.write('{');out.flush();Thread.sleep(1500); }
+                catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch(IOException disconnected) { /* deadline */ }
+            });
+            f.server.createContext("/api/controller/v2/project_updates/99/",e -> respond(e,200,
+                "{\"id\":99,\"url\":\"/api/controller/v2/project_updates/99/\",\"finished\":\"today\",\"failed\":false,\"related\":{\"events\":\"/api/controller/v2/project_updates/99/events/\"}}"));
+            f.server.createContext("/api/controller/v2/project_updates/99/events/",e -> respond(e,200,"{\"next\":null,\"results\":[]}"));
+            try(TowerConnector c=f.connector(10,1)) {
+                TowerProjectSync sync=new TowerProject("12",c).sync();
+                assertEquals(99,sync.getID());assertTrue(sync.isComplete());
+                assertTrue(sync.getLogs().isEmpty());assertEquals(1,posts.get());
+            }
+        }
+    }
     @Test void acceptedLocationSurvivesABodyDeadlineAndMonitoringContinuesWithItsId() throws Exception {
         try(Fixture f=new Fixture()) {
             AtomicInteger posts=new AtomicInteger(), reads=new AtomicInteger();
