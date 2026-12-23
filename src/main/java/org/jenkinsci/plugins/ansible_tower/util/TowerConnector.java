@@ -438,6 +438,11 @@ public class TowerConnector implements Serializable, AutoCloseable {
 
     public HttpResponse makeRequest(int requestType, String endpoint, JSONObject body, boolean noAuth)
             throws AnsibleTowerException {
+        return makeRequest(requestType, endpoint, body, noAuth, false);
+    }
+
+    private HttpResponse makeRequest(int requestType, String endpoint, JSONObject body, boolean noAuth,
+            boolean optionalChildLog) throws AnsibleTowerException {
         ThreadLocal<TowerRequestBudget> context = budgetContext();
         boolean owner = context.get() == null;
         if(owner) { failedBudget = null; context.set(newRequestBudget()); }
@@ -452,10 +457,10 @@ public class TowerConnector implements Serializable, AutoCloseable {
                 long serverDelay = 0;
                 AnsibleTowerTransientException failed;
                 try {
-                    HttpResponse response = makeRequestAttempt(requestType, endpoint, body, noAuth);
+                    HttpResponse response = makeRequestAttempt(requestType, endpoint, body, noAuth, optionalChildLog);
                     int status = response.getStatusLine().getStatusCode();
                     if(!managedRead(requestType, endpoint) || !(isTransientGatewayStatus(status) || status == 429)) {
-                        if(status >= 400) {
+                        if(status >= 400 && !skipChildLog(optionalChildLog, status)) {
                             getOutcome().failure(TowerOperationOutcome.Error.HTTP,
                                 status >= 500 && (requestType == PATCH || requestType == POST && isOutcomeUncertainEndpoint(endpoint)));
                         }
@@ -497,7 +502,12 @@ public class TowerConnector implements Serializable, AutoCloseable {
         } finally { if(owner) { context.remove(); } }
     }
 
-    private HttpResponse makeRequestAttempt(int requestType, String endpoint, JSONObject body, boolean noAuth) throws AnsibleTowerException, AnsibleTowerItemDoesNotExist {
+    private static boolean skipChildLog(boolean optionalChildLog, int status) {
+        return optionalChildLog && (status == 403 || status == 404);
+    }
+
+    private HttpResponse makeRequestAttempt(int requestType, String endpoint, JSONObject body, boolean noAuth,
+            boolean optionalChildLog) throws AnsibleTowerException, AnsibleTowerItemDoesNotExist {
         // Parse the URL
         URI myURI;
         try {
@@ -634,6 +644,10 @@ public class TowerConnector implements Serializable, AutoCloseable {
             + ": method=" + getMethodName(requestType)
             + ", url=" + TowerLogger.sanitizeUrl(myURI.toString())
             + ", httpStatus=" + statusCode + ", durationMs=" + durationMs;
+        if(skipChildLog(optionalChildLog, statusCode)) {
+            logger.debug(responseMetadata);
+            return response;
+        }
         if(statusCode >= 400) {
             if(managedRead(requestType, endpoint) && (isTransientGatewayStatus(statusCode) || statusCode == 429)) { logger.consoleWarning(responseMetadata); }
             else { logger.consoleError(responseMetadata); }
@@ -1486,7 +1500,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
         Vector<String> events = new Vector<String>();
         checkTemplateType(templateType);
         if(templateType.equalsIgnoreCase(JOB_TEMPLATE_TYPE)) {
-            events.addAll(logJobEvents(jobID));
+            events.addAll(logJobEvents(jobID, false));
         } else if(templateType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)){
             events.addAll(logWorkflowEvents(jobID, this.importChildWorkflowLogs));
         } else {
@@ -1559,7 +1573,7 @@ public class TowerConnector implements Serializable, AutoCloseable {
                         if(jobType.equalsIgnoreCase("workflow_job") || jobType.equalsIgnoreCase(WORKFLOW_TEMPLATE_TYPE)) {
                             nodeEvents.addAll(logWorkflowEvents(job.getLong("id"), true, ancestors));
                         } else if(jobType.equalsIgnoreCase("job")) {
-                            nodeEvents.addAll(logJobEvents(job.getLong("id")));
+                            nodeEvents.addAll(logJobEvents(job.getLong("id"), true));
                         } else if(jobType.equalsIgnoreCase("project_update")) {
                             nodeEvents.addAll(logProjectSync(job.getLong("id")));
                         } else if(jobType.equalsIgnoreCase("inventory_update")) {
@@ -1707,15 +1721,20 @@ public class TowerConnector implements Serializable, AutoCloseable {
         failureMessages.append(entry, 0, Math.min(entry.length(), remaining));
     }
 
-    private Vector<String> logJobEvents(long jobID) throws AnsibleTowerException {
+    private Vector<String> logJobEvents(long jobID, boolean workflowChild) throws AnsibleTowerException {
         Vector<String> events = new Vector<String>();
         if(!this.logIdForJobs.containsKey(jobID)) { this.logIdForJobs.put(jobID, 0L); }
         long highestEventId = this.logIdForJobs.get(jobID);
         String apiURL = "/jobs/" + jobID + "/job_events/?id__gt=" + highestEventId;
         while(apiURL != null) {
-            HttpResponse response = makeRequest(GET, apiURL);
+            HttpResponse response = makeRequest(GET, apiURL, null, false, workflowChild);
+            int status = response.getStatusLine().getStatusCode();
+            if(skipChildLog(workflowChild, status)) {
+                EntityUtils.consumeQuietly(response.getEntity());
+                break;
+            }
 
-            if (response.getStatusLine().getStatusCode() == 200) {
+            if (status == 200) {
                 JSONObject responseObject;
                 String json;
                 try {
