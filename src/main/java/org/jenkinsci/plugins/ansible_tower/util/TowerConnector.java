@@ -23,6 +23,7 @@ import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import javax.net.ssl.SSLHandshakeException;
 
 import net.sf.json.JSONObject;
 import net.sf.json.JSONNull;
@@ -697,6 +698,11 @@ public class TowerConnector implements Serializable, AutoCloseable {
     static boolean isTransientTransportFailure(Throwable failure) {
         Throwable current = failure;
         while(current != null) {
+            // JSSE reports an early peer close as a handshake failure, usually with an EOF cause.
+            if(current instanceof SSLHandshakeException && (current.getCause() instanceof EOFException
+                    || (current.getCause() == null && "Remote host terminated the handshake".equals(current.getMessage())))) {
+                return true;
+            }
             if(current instanceof SocketTimeoutException || current instanceof ConnectException
                     || current instanceof SocketException
                     || current instanceof org.apache.http.ConnectionClosedException
