@@ -238,7 +238,9 @@ public class TowerInstallation extends AbstractDescribableImpl<TowerInstallation
             }
         }
 
+        @POST
         public FormValidation doCheckTowerReadTimeoutSeconds(@QueryParameter String value) {
+            Jenkins.get().checkPermission(Jenkins.ADMINISTER);
             try {
                 parseReadTimeoutSeconds(value);
                 return FormValidation.ok();
