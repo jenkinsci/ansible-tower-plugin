@@ -1,5 +1,6 @@
 package org.jenkinsci.plugins.ansible_tower.util;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.ByteArrayOutputStream;
@@ -116,6 +117,19 @@ class TowerConnectorTest {
         } catch(InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Test
+    public void transientTransportClassification_recognizesPeerCloseDuringHandshake() {
+        SSLHandshakeException closed = new SSLHandshakeException("Handshake interrupted");
+        closed.initCause(new EOFException());
+        MatcherAssert.assertThat(TowerConnector.isTransientTransportFailure(new IOException(closed)), CoreMatchers.is(true));
+
+        SSLHandshakeException terminated = new SSLHandshakeException("Remote host terminated the handshake");
+        MatcherAssert.assertThat(TowerConnector.isTransientTransportFailure(terminated), CoreMatchers.is(true));
+        terminated.initCause(new java.security.cert.CertificateException());
+        MatcherAssert.assertThat(TowerConnector.isTransientTransportFailure(terminated), CoreMatchers.is(false));
+        MatcherAssert.assertThat(TowerConnector.isTransientTransportFailure(new EOFException()), CoreMatchers.is(false));
     }
 
     @Test

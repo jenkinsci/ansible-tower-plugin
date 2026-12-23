@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
 import com.sun.net.httpserver.HttpServer;
+import hudson.model.User;
+import hudson.security.ACL;
 import hudson.util.FormValidation;
 import hudson.util.Secret;
 import java.net.InetSocketAddress;
@@ -17,7 +19,10 @@ import org.jenkinsci.plugins.ansible_tower.AnsibleTowerGlobalConfig;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.kohsuke.stapler.verb.POST;
+import org.springframework.security.access.AccessDeniedException;
 
 @WithJenkins
 class TowerInstallationTest {
@@ -36,6 +41,20 @@ class TowerInstallationTest {
         assertThat(restored.getTowerReadTimeoutSeconds(), is(120));
         AnsibleTowerGlobalConfig.get().load();
         assertThat(AnsibleTowerGlobalConfig.get().getTowerInstallationByName("tower").getTowerReadTimeoutSeconds(), is(120));
+    }
+
+    @Test
+    void readTimeoutValidationRequiresPostAndAdminister(JenkinsRule jenkins) throws Exception {
+        var descriptor = new TowerInstallation.TowerInstallationDescriptor();
+        var check = descriptor.getClass().getMethod("doCheckTowerReadTimeoutSeconds", String.class);
+        assertThat(check.isAnnotationPresent(POST.class), is(true));
+
+        jenkins.jenkins.setSecurityRealm(jenkins.createDummySecurityRealm());
+        jenkins.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+            .grant(Jenkins.READ).everywhere().to("reader"));
+        try(var ignored = ACL.as2(User.getById("reader", true).impersonate2())) {
+            assertThrows(AccessDeniedException.class, () -> descriptor.doCheckTowerReadTimeoutSeconds("120"));
+        }
     }
 
     @Test

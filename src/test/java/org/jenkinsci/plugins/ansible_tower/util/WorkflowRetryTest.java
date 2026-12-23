@@ -11,6 +11,53 @@ import org.junit.jupiter.api.Test;
 
 class WorkflowRetryTest {
     @Test
+    void skipsUnavailableChildOutputOnceAndKeepsSiblingOutput() throws Exception {
+        AtomicInteger unavailable = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v2/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            int status = 200;
+            String body;
+            if(path.endsWith("ping/")) {
+                body = "{\"version\":\"3.8.0\"}";
+            } else if(path.contains("workflow_nodes")) {
+                body = page(node(1, 8, "job") + "," + node(2, 9, "job") + "," + node(3, 10, "job"), null);
+            } else if(path.contains("/jobs/9/")) {
+                body = page("{\"id\":91,\"stdout\":\"VISIBLE_CHILD\"}", null);
+            } else {
+                unavailable.incrementAndGet();
+                status = path.contains("/jobs/8/") ? 403 : 404;
+                body = "{}";
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length);
+            try(var output = exchange.getResponseBody()) {
+                output.write(bytes);
+            }
+        });
+        server.start();
+        try(TowerConnector connector = new TowerConnector("http://127.0.0.1:" + server.getAddress().getPort(),
+                null, null, "token", false, false)) {
+            var console = new java.io.ByteArrayOutputStream();
+            connector.setConsole(new java.io.PrintStream(console));
+            connector.setGetWorkflowChildLogs(true);
+            connector.getOutcome().accepted(7, "workflow");
+            assertTrue(connector.getLogEventsOnce(7, "workflow").toString().contains("VISIBLE_CHILD"));
+            assertTrue(connector.getLogEventsOnce(7, "workflow").isEmpty());
+            assertEquals(2, unavailable.get());
+            assertFalse(console.toString().contains("HTTP request failed"));
+            var result = new java.util.Properties();
+            connector.getOutcome().publish(result);
+            assertEquals("ACCEPTED", result.getProperty("OPERATION_STATE"));
+            assertEquals("NONE", result.getProperty("ERROR_TYPE"));
+            assertThrows(org.jenkinsci.plugins.ansible_tower.exceptions.AnsibleTowerException.class,
+                () -> connector.getLogEventsOnce(8, "job"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void cyclicWorkflowFailsWithoutCommittingVisitedNodes() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v2/", e -> {
